@@ -9,10 +9,13 @@ namespace GarlandForWindows;
 internal sealed class ApplicationHost : IDisposable
 {
     private readonly Dispatcher dispatcher;
-    private readonly GarlandOverlay taskbar = new(false);
+    private sealed class PanelState { internal readonly GarlandOverlay Overlay = new(false); internal readonly PanelConfirmation<TaskbarObservation> Confirmation = new(); internal TaskbarObservation Observation; internal bool Retired; }
+    private readonly Dictionary<string, PanelState> panels = new(StringComparer.Ordinal);
     private readonly FrameOverlayController frame;
-    private readonly DispatcherTimer reconcile, animation, moveReconcile;
-    private readonly RefreshScheduler refreshScheduler;
+    private readonly DispatcherTimer reconcile, moveReconcile, panelConfirmation;
+    private readonly RefreshScheduler refreshScheduler, motionScheduler;
+    private FrameMotion? motion;
+    private long lastDesktopCheck;
     private readonly MenuStateTracker menuState = new(new MenuNative());
     private IntPtr movingWindow;
     private readonly Stopwatch clock = Stopwatch.StartNew();
@@ -20,7 +23,8 @@ internal sealed class ApplicationHost : IDisposable
     private Settings settings = new();
     private SettingsWindow? settingsWindow;
     private Forms.ToolStripMenuItem? taskbarItem, frameItem;
-    private double phase, lastAnimationTime;
+    private readonly AnimationTimer animation;
+    private System.Drawing.Icon? trayIcon;
     private readonly Native.WinEventProc callback;
     private readonly HookRegistry hooks = new(Native.UnhookWinEvent, Diagnostics.Write);
     private HwndSource? messages;
@@ -30,25 +34,29 @@ internal sealed class ApplicationHost : IDisposable
     private bool trayMenuOpen;
     private IntPtr lastForeground;
     private uint taskbarCreated;
+    private long generation;
 
     internal ApplicationHost(Dispatcher dispatcher)
     {
         this.dispatcher = dispatcher;
         frame = new FrameOverlayController(new WpfFrameEnvironment(dispatcher), QueueRefresh);
         refreshScheduler = new RefreshScheduler(action => dispatcher.BeginInvoke(action, DispatcherPriority.Render), Refresh);
+        motionScheduler = new RefreshScheduler(action => dispatcher.BeginInvoke(action, DispatcherPriority.Render), FollowWindow);
         callback = OnWinEvent;
         reconcile = new DispatcherTimer(TimeSpan.FromMilliseconds(500), DispatcherPriority.Background, (_, _) => Refresh(), dispatcher);
-        animation = new DispatcherTimer(TimeSpan.FromMilliseconds(34), DispatcherPriority.Render, (_, _) => Animate(), dispatcher);
-        moveReconcile = new DispatcherTimer(TimeSpan.FromMilliseconds(34), DispatcherPriority.Render, (_, _) => {
+        animation = new AnimationTimer(dispatcher, () => UpdateAnimation());
+        panelConfirmation = new DispatcherTimer(TimeSpan.FromMilliseconds(100), DispatcherPriority.Background, (_, _) => { panelConfirmation!.Stop(); Refresh(); }, dispatcher);
+        moveReconcile = new DispatcherTimer(TimeSpan.FromMilliseconds(8), DispatcherPriority.Render, (_, _) => {
             if (disposed || movingWindow == IntPtr.Zero || movingWindow != Native.GetForegroundWindow() || !Native.IsWindow(movingWindow)) { StopMoveReconcile(); return; }
-            Refresh(false);
+            motionScheduler.Request();
         }, dispatcher);
+        moveReconcile.Stop();
     }
     internal void Start()
     {
         settings = settingsService.Load();
-        taskbar.Configure(settings); frame.Configure(settings);
-        var parameters = new HwndSourceParameters("Garland message receiver") { Width = 0, Height = 0, WindowStyle = 0, ParentWindow = new IntPtr(-3) };
+        frame.Configure(settings);
+        var parameters = new HwndSourceParameters("Festivizer message receiver") { Width = 0, Height = 0, WindowStyle = 0, ParentWindow = new IntPtr(-3) };
         // A hidden top-level window receives the Explorer broadcast, unlike a message-only window.
         parameters.ParentWindow = IntPtr.Zero;
         messages = new HwndSource(parameters); messages.AddHook(MessageHook);
@@ -64,24 +72,30 @@ internal sealed class ApplicationHost : IDisposable
         menu.Items.Add(toggle); menu.Items.Add(taskbarItem); menu.Items.Add(frameItem);
         menu.Items.Add("Настройки…", null, (_, _) => OpenSettings());
         menu.Items.Add("Выход", null, (_, _) => System.Windows.Application.Current.Shutdown());
-        tray = new Forms.NotifyIcon { Text = "Garland for Windows", Icon = System.Drawing.SystemIcons.Application, ContextMenuStrip = menu, Visible = true };
+        using var iconStream = System.Windows.Application.GetResourceStream(new Uri("pack://application:,,,/Festivizer.ico")).Stream;
+        using var icon = new System.Drawing.Icon(iconStream, Forms.SystemInformation.SmallIconSize);
+        trayIcon = (System.Drawing.Icon)icon.Clone();
+        tray = new Forms.NotifyIcon { Text = "Festivizer", Icon = trayIcon, ContextMenuStrip = menu, Visible = true };
         Hook(Native.EVENT_SYSTEM_FOREGROUND, Native.EVENT_SYSTEM_FOREGROUND);
         Hook(Native.EVENT_SYSTEM_MENUSTART, Native.EVENT_SYSTEM_MENUPOPUPEND);
         Hook(Native.EVENT_SYSTEM_MOVESIZESTART, Native.EVENT_SYSTEM_MOVESIZEEND);
         Hook(Native.EVENT_OBJECT_CREATE, Native.EVENT_OBJECT_HIDE);
         Hook(Native.EVENT_OBJECT_LOCATIONCHANGE, Native.EVENT_OBJECT_LOCATIONCHANGE);
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged += DisplayChanged;
+        Microsoft.Win32.SystemEvents.PowerModeChanged += PowerChanged;
         UpdateMenu(); reconcile.Start(); Refresh();
-        if (settingsService.FutureVersion) System.Windows.MessageBox.Show("Файл настроек создан более новой версией. Изменения заблокированы до явного сброса в настройках.", "Garland for Windows");
+        if (settingsService.FutureVersion) System.Windows.MessageBox.Show("Файл настроек создан более новой версией. Изменения заблокированы до явного сброса в настройках.", "Festivizer");
     }
     private void OpenSettings()
     {
         frame.Clear("settings opened");
         if (settingsWindow != null) { if (settingsWindow.WindowState == System.Windows.WindowState.Minimized) settingsWindow.WindowState = System.Windows.WindowState.Normal; settingsWindow.Activate(); return; }
         settingsWindow = new SettingsWindow(settings, settingsService.FutureVersion, ApplySettings);
+        settingsWindow.PreviewChanged += PreviewChanged;
         settingsWindow.Activated += (_, _) => QueueRefresh();
         settingsWindow.Deactivated += (_, _) => QueueRefresh();
-        settingsWindow.Closed += (_, _) => { settingsWindow = null; QueueRefresh(); }; settingsWindow.Show(); QueueRefresh();
+        settingsWindow.Closed += (_, _) => { settingsWindow!.PreviewChanged -= PreviewChanged; settingsWindow = null; UpdateAnimation(); QueueRefresh(); };
+        settingsWindow.Show(); UpdateAnimation(true); QueueRefresh();
     }
     private void UpdateMenu()
     {
@@ -99,7 +113,7 @@ internal sealed class ApplicationHost : IDisposable
     {
         try { settingsService.Save(desired, reset); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException) { return "Настройки не сохранены: " + error.Message; }
-        AdvancePhase(); settings = desired; taskbar.Configure(settings); frame.Configure(settings); UpdateMenu(); Refresh();
+        settings = desired; foreach (var panel in panels.Values) panel.Overlay.Configure(settings); frame.Configure(settings); UpdateMenu(); Refresh();
         if (startup.HasValue) {
             try { AutoStartService.Apply(startup.Value); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException or InvalidOperationException) {
@@ -114,12 +128,23 @@ internal sealed class ApplicationHost : IDisposable
         IntPtr hook = Native.SetWinEventHook(min, max, IntPtr.Zero, callback, 0, 0, Native.WINEVENT_OUTOFCONTEXT);
         hooks.Add(hook);
     }
-    private void DisplayChanged(object? sender, EventArgs e) => QueueRefresh();
+    private void DisplayChanged(object? sender, EventArgs e) => InvalidateConfiguration();
+    private void PowerChanged(object? sender, Microsoft.Win32.PowerModeChangedEventArgs e) { if (e.Mode == Microsoft.Win32.PowerModes.Resume) InvalidateConfiguration(); }
+    private void InvalidateConfiguration()
+    {
+        dispatcher.BeginInvoke(() => {
+            if (disposed) return;
+            generation++; motion = null; panelConfirmation.Stop();
+            foreach (var panel in panels.Values) { panel.Overlay.Hide(); panel.Confirmation.Reset(); panel.Observation = default; }
+            frame.Clear("display configuration changed"); previousMonitor = null;
+            Diagnostics.Write($"Display generation={generation}"); QueueRefresh();
+        });
+    }
     private void OnWinEvent(IntPtr hook, uint ev, IntPtr hwnd, int objectId, int childId, uint thread, uint time)
     {
         try {
-            var kind = WinEventRouter.Route(ev, objectId, childId);
-            if (kind is WinEventRouter.Kind.Foreground or WinEventRouter.Kind.Menu) { QueueRefresh(); return; }
+            var kind = refreshScheduler.Route(ev, objectId, childId);
+            if (kind is WinEventRouter.Kind.Foreground or WinEventRouter.Kind.Menu) return;
             if (kind == WinEventRouter.Kind.Ignore) return;
             Native.GetWindowThreadProcessId(hwnd, out uint pid);
             if (pid == Environment.ProcessId) return;
@@ -132,7 +157,11 @@ internal sealed class ApplicationHost : IDisposable
                 }, DispatcherPriority.Send);
                 return;
             }
-            if (ev == Native.EVENT_SYSTEM_FOREGROUND || hwnd == Native.GetForegroundWindow() || Native.ClassName(hwnd) == "Shell_TrayWnd") QueueRefresh();
+            if (hwnd == Native.GetForegroundWindow()) {
+                if (ev == Native.EVENT_OBJECT_LOCATIONCHANGE && frame.IsVisible) motionScheduler.Request();
+                else QueueRefresh();
+            } else if (Native.ClassName(hwnd) is "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" or "#32768" or "#32770" or "XamlExplorerHostIslandWindow" or "MultitaskingViewFrame" ||
+                       Native.GetWindow(hwnd, Native.GW_OWNER) == Native.GetForegroundWindow()) QueueRefresh();
         } catch (Exception ex) { Trace.WriteLine(ex); }
     }
     private void QueueRefresh()
@@ -143,48 +172,121 @@ internal sealed class ApplicationHost : IDisposable
     private void StopMoveReconcile() { moveReconcile.Stop(); movingWindow = IntPtr.Zero; }
     private IntPtr MessageHook(IntPtr hwnd, int msg, IntPtr w, IntPtr l, ref bool handled)
     {
-        if ((uint)msg == taskbarCreated && tray != null) { Diagnostics.Write("Explorer taskbar created"); tray.Visible = false; tray.Visible = true; QueueRefresh(); }
+        if ((uint)msg == taskbarCreated && tray != null) { Diagnostics.Write("Explorer taskbar created"); tray.Visible = false; tray.Visible = true; InvalidateConfiguration(); }
+        else if (msg == 0x001A && w == 0x002F) { motion = null; QueueRefresh(); } // WM_SETTINGCHANGE / SPI_SETWORKAREA
+        else if (msg == 0x02E0 || msg == 0x007E) InvalidateConfiguration(); // WM_DPICHANGED / WM_DISPLAYCHANGE
         return IntPtr.Zero;
     }
-    private void Refresh() => Refresh(true);
-    private void Refresh(bool verifyOrder)
+    private void FollowWindow()
+    {
+        if (disposed || !settings.GarlandsEnabled || !settings.WindowFrameEnabled) return;
+        var foreground = Native.GetForegroundWindow();
+        long now = Environment.TickCount64;
+        if (motion == null) {
+            if (foreground != lastForeground || now - lastDesktopCheck >= 100) Refresh();
+            return;
+        }
+        if (!motion.Matches(foreground, now)) { Refresh(); return; }
+        if (!frame.IsVisible) return;
+        try {
+            var window = WindowTracker.Read(foreground, Environment.ProcessId, logFacts: false);
+            if (window.ProcessId != motion.Pid) { Refresh(); return; }
+            motion.Follow(frame, settings, window, menuState.Read(), trayMenuOpen, ref previousMonitor);
+        } catch (Exception error) { frame.Clear("motion error"); Diagnostics.Error("motion", error.Message); }
+    }
+
+    private void Refresh()
     {
         if (disposed) return;
-        if (!settings.GarlandsEnabled) { StopMoveReconcile(); taskbar.Hide(); frame.Clear("disabled"); animation.Stop(); return; }
+        motion = null;
+        lastDesktopCheck = Environment.TickCount64;
+        if (!settings.GarlandsEnabled) { StopMoveReconcile(); foreach (var panel in panels.Values) panel.Overlay.Hide(); frame.Clear("disabled"); UpdateAnimation(); return; }
         IntPtr foreground = Native.GetForegroundWindow();
-        if (foreground != lastForeground) { if (movingWindow != foreground) StopMoveReconcile(); frame.Clear("foreground changed"); lastForeground = foreground; Diagnostics.Write($"Foreground HWND: 0x{foreground.ToInt64():X}"); }
+        if (foreground != lastForeground) { if (movingWindow != foreground) StopMoveReconcile(); frame.Clear("foreground changed"); previousMonitor = null; lastForeground = foreground; Diagnostics.Write($"Foreground HWND: 0x{foreground.ToInt64():X}"); }
         if (!settings.WindowFrameEnabled) StopMoveReconcile();
-        WindowSnapshot window = WindowTracker.Read(foreground);
-        MenuSnapshot menu = menuState.Read();
-        bool menuClosed = menu.State == MenuState.Closed && menu.Context.Foreground == foreground && menu.Context.ProcessId == window.ProcessId;
-        if (menu.State == MenuState.Unknown) Diagnostics.Error("menu-unknown", $"Menu state unknown foreground=0x{foreground.ToInt64():X} error={menu.Error}");
-        var bounds = window.Bounds;
-        try { if (VisibilityPolicy.Taskbar(settings, true, window.Fullscreen, true)) RefreshTaskbar(); else taskbar.Hide(); }
-        catch (Exception error) { taskbar.Hide(); Diagnostics.Error("taskbar", $"Taskbar overlay error: {error.Message}"); }
+        IReadOnlyList<MonitorSurface> monitors;
+        HashSet<string> occupied;
+        try { monitors = MonitorProvider.Read(); occupied = FullscreenTracker.Occupied(monitors); }
+        catch (Exception error) { monitors = []; occupied = []; Diagnostics.Error("desktop-snapshot", $"Desktop snapshot error: {error.Message}"); }
+        try { if (monitors.Count > 0) monitors = RefreshTaskbars(monitors, occupied); else foreach (var panel in panels.Values) panel.Overlay.Hide(); }
+        catch (Exception error) {
+            monitors = monitors.Select(m => m with { FrameBottom = m.Work.Top }).ToArray();
+            foreach (var panel in panels.Values) panel.Overlay.Hide(); Diagnostics.Error("taskbar", $"Taskbar overlay error: {error.Message}"); }
         // FrameOverlayController alone decides health after creation, owner, styles and order checks.
-        try { if (VisibilityPolicy.MayUpdateFrame(settings, window.Eligible, window.Fullscreen, menuClosed ? MenuState.Closed : MenuState.Unknown, trayMenuOpen)) {
-            int margin = Scale(12, foreground);
-            bounds.Left -= margin; bounds.Top -= margin; bounds.Right += margin; bounds.Bottom += margin;
-            frame.Update(window, bounds, verifyOrder);
-        } else frame.Clear(trayMenuOpen ? "tray menu open" : !menuClosed ? "menu open or state unknown" : "hidden by policy"); } catch (Exception error) { frame.Clear("host error"); Diagnostics.Error("frame", $"Frame overlay error: {error.Message}"); }
-        Diagnostics.State("visibility", $"Visibility hwnd=0x{foreground.ToInt64():X} fullscreen={window.Fullscreen} eligible={window.Eligible} menu={menu.State} menuClosed={menuClosed} trayOpen={trayMenuOpen} enabled={settings.GarlandsEnabled} taskbarEnabled={settings.TaskbarEnabled} frameEnabled={settings.WindowFrameEnabled} taskbarVisible={taskbar.IsVisible} frameVisible={frame.IsVisible}");
-        if (taskbar.IsVisible || frame.IsVisible) { if (!animation.IsEnabled) { lastAnimationTime = clock.Elapsed.TotalSeconds; animation.Start(); } }
-        else animation.Stop();
+        // Read geometry last: enumerating the shell and other windows can take a frame.
+        WindowSnapshot window = WindowTracker.Read(foreground, Environment.ProcessId, logFacts: movingWindow == IntPtr.Zero);
+        MenuSnapshot menu = menuState.Read();
+        bool menuClosed = VisibilityPolicy.ClosedFor(menu, window);
+        if (menu.State == MenuState.Unknown) Diagnostics.Error("menu-unknown", $"Menu state unknown foreground=0x{foreground.ToInt64():X} error={menu.Error}");
+        foreach (var m in monitors) Diagnostics.State("monitor-" + m.Key, $"Monitor generation={generation} key={m.Key} primary={m.Primary} dpi={m.Dpi} bounds={m.Bounds.Left},{m.Bounds.Top},{m.Bounds.Right},{m.Bounds.Bottom} fullscreen={occupied.Contains(m.Key)}");
+        try {
+            VisibilityPolicy.ApplyFrame(frame, settings, window, menu, trayMenuOpen, monitors, occupied,
+                ref previousMonitor, window.Eligible && Excluded(window.ProcessId), true);
+            if (frame.IsVisible) motion = new FrameMotion(window, monitors, occupied, Environment.TickCount64);
+        } catch (Exception error) { frame.Clear("host error"); Diagnostics.Error("frame", $"Frame overlay error: {error.Message}"); }
+        Diagnostics.State("visibility", $"Visibility hwnd=0x{foreground.ToInt64():X} fullscreen={window.Fullscreen} eligible={window.Eligible} menu={menu.State} menuClosed={menuClosed} trayOpen={trayMenuOpen} panels={panels.Count} frameVisible={frame.IsVisible}");
+        UpdateAnimation();
     }
-    private void RefreshTaskbar()
+    private bool Excluded(uint pid)
     {
-        if (TaskbarTracker.TryGetOverlayBounds(out var rect)) taskbar.Place(rect, new IntPtr(-1));
-        else taskbar.Hide();
+        if (settings.ExcludedExecutables.Length == 0) return false;
+        try { using var process = Process.GetProcessById(checked((int)pid)); return settings.ExcludedExecutables.Contains(process.ProcessName + ".exe", StringComparer.OrdinalIgnoreCase); }
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception or OverflowException) { Diagnostics.Error("excluded-process", "Could not identify foreground process; frame hidden."); return true; }
     }
-    private static int Scale(int dip, IntPtr h) => VisibilityPolicy.DipToPixels(dip, Native.GetDpiForWindow(h));
-    private void AdvancePhase() { double now = clock.Elapsed.TotalSeconds; phase += (now - lastAnimationTime) * settings.SpeedPercent / 100.0; lastAnimationTime = now; }
-    private void Animate() { AdvancePhase(); try { if (taskbar.IsVisible) taskbar.Animate(phase); } catch (Exception e) { taskbar.Hide(); Diagnostics.Write($"Taskbar animation: {e.Message}"); } try { if (frame.IsVisible) frame.Animate(phase); } catch (Exception e) { frame.Clear("animation error"); Diagnostics.Write($"Frame animation: {e.Message}"); } }
+    private string? previousMonitor;
+    private IReadOnlyList<MonitorSurface> RefreshTaskbars(IReadOnlyList<MonitorSurface> monitors, HashSet<string> occupied)
+    {
+        var reserved = new Dictionary<string, int>();
+        var observations = TaskbarTracker.Read(monitors, reserved).Where(o => settings.TaskbarScope == "all" || monitors.Any(m => m.Key == o.MonitorKey && m.Primary)).ToDictionary(o => o.MonitorKey);
+        foreach (var key in panels.Keys.Where(k => !observations.ContainsKey(k)).ToArray()) {
+            var old = panels[key]; old.Retired = true;
+            if (Release(old)) panels.Remove(key);
+        }
+        foreach (var pair in observations) {
+          try {
+            var observation = pair.Value;
+            Diagnostics.State("panel-" + pair.Key, $"Panel generation={generation} monitor={pair.Key} dpi={observation.Dpi} autohide={observation.AutoHide?.ToString() ?? "unknown"} bounds={observation.Bounds.Left},{observation.Bounds.Top},{observation.Bounds.Right},{observation.Bounds.Bottom} blocked={occupied.Contains(pair.Key)}");
+            if (!panels.TryGetValue(pair.Key, out var panel)) { panel = new PanelState(); panel.Overlay.Configure(settings); panels.Add(pair.Key, panel); }
+            if (panel.Retired) {
+                if (Release(panel)) { panels.Remove(pair.Key); QueueRefresh(); }
+                continue;
+            }
+            if (!settings.TaskbarEnabled || occupied.Contains(pair.Key)) { panel.Confirmation.Reset(); panel.Overlay.Hide(); continue; }
+            if (!panel.Observation.Equals(observation)) { panel.Overlay.Hide(); panel.Observation = observation; }
+            if (!panel.Confirmation.Observe(observation, Environment.TickCount64)) { if (!panelConfirmation.IsEnabled) panelConfirmation.Start(); continue; }
+            try { if (Native.IsWindow(observation.Handle)) panel.Overlay.Place(observation.Bounds, new IntPtr(-1)); else panel.Overlay.Hide(); }
+            catch (Exception e) { panel.Overlay.Hide(); Diagnostics.Error("panel-place", e.Message); }
+            Diagnostics.State("panel-visibility-" + pair.Key, $"PanelVisibility generation={generation} monitor={pair.Key} visible={panel.Overlay.IsVisible} handle=0x{panel.Overlay.Handle.ToInt64():X}");
+          } catch (Exception e) { if (panels.TryGetValue(pair.Key, out var failed)) try { failed.Overlay.Hide(); } catch (Exception hideError) { Diagnostics.Error("panel-hide", hideError.Message); } Diagnostics.Error("panel-local", $"Panel {pair.Key}: {e.Message}"); }
+        }
+        return monitors.Select(m => TaskbarPolicy.Reserve(m,
+            reserved.TryGetValue(m.Key, out int top) ? top : null,
+            panels.TryGetValue(m.Key, out var panel) && panel.Overlay.IsVisible ? panel.Observation.Bounds.Top : null)).ToArray();
+    }
+    private static bool Release(PanelState panel) => PanelRelease.TryRelease(panel.Overlay.Hide, panel.Overlay.Close, () => panel.Overlay.HasLiveHandle, e => Diagnostics.Error("panel-close", e.Message));
+    private void PreviewChanged() => UpdateAnimation();
+    private void UpdateAnimation(bool align = false)
+    {
+        if (disposed) return;
+        bool visible = settings.GarlandsEnabled && (panels.Values.Any(p => p.Overlay.IsVisible) || frame.IsVisible);
+        animation.Update(clock.Elapsed.TotalSeconds, settings, visible, Animate, settingsWindow, align);
+    }
+    private void Animate(double phase)
+    {
+        foreach (var panel in panels.Values) {
+            try { if (panel.Overlay.IsVisible) panel.Overlay.Animate(phase); }
+            catch (Exception e) { panel.Overlay.Hide(); Diagnostics.Write($"Taskbar animation: {e.Message}"); }
+        }
+        try { if (frame.IsVisible) frame.Animate(phase); }
+        catch (Exception e) { frame.Clear("animation error"); Diagnostics.Write($"Frame animation: {e.Message}"); }
+    }
     public void Dispose()
     {
         if (disposed) return; disposed = true;
-        refreshScheduler.Dispose(); StopMoveReconcile(); reconcile.Stop(); animation.Stop(); Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= DisplayChanged;
+        motionScheduler.Dispose(); refreshScheduler.Dispose(); StopMoveReconcile(); reconcile.Stop(); animation.Stop(); panelConfirmation.Stop(); Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= DisplayChanged; Microsoft.Win32.SystemEvents.PowerModeChanged -= PowerChanged;
         hooks.Dispose();
-        foreach (Action close in new Action[] { () => settingsWindow?.Close(), () => tray?.Dispose(), () => messages?.Dispose(), taskbar.Close, frame.Dispose }) { try { close(); } catch (Exception e) { Diagnostics.Write($"Cleanup: {e.Message}"); } }
+        foreach (var panel in panels.Values) try { panel.Overlay.Close(); } catch (Exception e) { Diagnostics.Write($"Cleanup panel: {e.Message}"); }
+        foreach (Action close in new Action[] { () => settingsWindow?.Close(), () => tray?.Dispose(), () => trayIcon?.Dispose(), () => messages?.Dispose(), frame.Dispose }) { try { close(); } catch (Exception e) { Diagnostics.Write($"Cleanup: {e.Message}"); } }
         GC.KeepAlive(callback);
     }
 }

@@ -34,21 +34,131 @@ void AssertCs2() {
 var work = monitor; work.Bottom -= 48; Check(false, work, 0, "work area is not monitor");
 
 void Assert(bool condition, string name) { if (!condition) throw new Exception(name); Console.WriteLine("PASS " + name); }
+bool SameSettings(Settings a, Settings b) => System.Text.Json.JsonSerializer.Serialize(a) == System.Text.Json.JsonSerializer.Serialize(b);
+Assert(!WindowEligibilityPolicy.IsEligible(true, true, true, false, Native.WS_EX_NOACTIVATE, 300, 200), "no-activate windows excluded from frame");
+var surfaces = new[] {
+    new MonitorSurface("left", new Native.Rect { Left = -1920, Top = 0, Right = 0, Bottom = 1080 }, 144, false),
+    new MonitorSurface("primary", new Native.Rect { Left = 0, Top = 0, Right = 1920, Bottom = 1080 }, 96, true)
+};
+var spanning = new Native.Rect { Left = -100, Top = 10, Right = 100, Bottom = 100 };
+Assert(MonitorSelection.ForWindow(spanning, surfaces, "left")?.Key == "left", "equal intersection retains previous monitor");
+Assert(MonitorSelection.ForWindow(spanning, surfaces, null)?.Key == "primary", "equal intersection prefers primary");
+spanning.Left = -101;
+Assert(MonitorSelection.ForWindow(spanning, surfaces, "primary")?.Key == "left", "larger intersection overrides previous monitor");
+Assert(MonitorSelection.ForWindow(new Native.Rect { Left = 0, Top = -100, Right = 10, Bottom = -1 }, surfaces, null) is null, "offscreen window has no monitor");
+var above = new MonitorSurface("above", new Native.Rect { Left = 0, Top = -1080, Right = 1920, Bottom = 0 }, 120, false);
+Assert(MonitorSelection.ForWindow(new Native.Rect { Left = 30, Top = -200, Right = 500, Bottom = -20 }, [above, surfaces[1]], null)?.Key == "above", "monitor above origin selected");
+var tieA = new MonitorSurface("a", surfaces[0].Bounds, 96, false); var tieB = new MonitorSurface("b", surfaces[0].Bounds, 96, false);
+Assert(MonitorSelection.ForWindow(monitor, [tieB, tieA], null)?.Key == "a", "stable key breaks equal non-primary tie");
+foreach (var (dpi, abovePx, belowPx) in new[] { (96u,16,20), (120u,20,25), (144u,24,30), (168u,28,35), (192u,32,40) })
+    Assert(VisibilityPolicy.DipToPixels(16, dpi) == abovePx && VisibilityPolicy.DipToPixels(20, dpi) == belowPx, $"panel strip DPI {dpi}");
+var spanningFullscreen = new Native.Rect { Left = -1920, Top = 0, Right = 1920, Bottom = 1080 };
+Assert(surfaces.All(m => FullscreenPolicy.IsFullscreenOn(spanningFullscreen, m.Bounds, 0, false, null, false, 2)), "borderless surface blocks both covered monitors");
+Assert(FullscreenPolicy.IsFullscreenOn(monitor, monitor, 0x96CA0000L, false, null, true, 1), "unknown CS2 identity blocks monitor");
+Assert(!FullscreenPolicy.IsFullscreenOn(monitor, monitor, 0x96CA0000L, false, "other", false, 1), "other process does not trigger CS2 rule");
+var beyondTolerance = monitor; beyondTolerance.Left -= 3;
+Assert(!FullscreenPolicy.IsFullscreenOn(beyondTolerance, monitor, 0, false, null, false, 1), "single monitor fullscreen rejects three pixels outside");
+var fullscreenLeft = new FullscreenPolicy.Window(surfaces[0].Bounds, 0, false, null, false);
+var ordinaryCover = new FullscreenPolicy.Window(surfaces[0].Bounds, Native.WS_CAPTION, true, null, false);
+Assert(FullscreenPolicy.Occupied(surfaces, [fullscreenLeft], false).SetEquals(["left"]), "fullscreen blocks only its monitor");
+Assert(FullscreenPolicy.Occupied(surfaces, [ordinaryCover, fullscreenLeft], false).Count == 0, "ordinary window in front fully covering fullscreen frees monitor");
+Assert(FullscreenPolicy.Occupied(surfaces, [fullscreenLeft, ordinaryCover], false).SetEquals(["left"]), "ordinary window behind fullscreen does not free monitor");
+Assert(FullscreenPolicy.Occupied(surfaces, [ordinaryCover with { Opaque = false }, fullscreenLeft], false).SetEquals(["left"]), "transparent covering window does not free monitor");
+Assert(!FullscreenPolicy.MayOcclude(0, 2) && !FullscreenPolicy.MayOcclude(0, 3) && !FullscreenPolicy.MayOcclude(0x00080000L, 0), "custom regions and layered windows cannot prove occlusion");
+var leftHalf = ordinaryCover with { Bounds = new Native.Rect { Left = -1920, Top = 0, Right = -960, Bottom = 1080 } };
+var rightHalf = ordinaryCover with { Bounds = new Native.Rect { Left = -960, Top = 0, Right = 0, Bottom = 1080 } };
+Assert(FullscreenPolicy.Occupied(surfaces, [leftHalf, rightHalf, fullscreenLeft], false).Count == 0, "multiple opaque windows fully covering fullscreen free monitor");
+Assert(FullscreenPolicy.Occupied(surfaces, [leftHalf, fullscreenLeft], false).SetEquals(["left"]), "partial coverage keeps fullscreen monitor blocked");
+Assert(FullscreenPolicy.Occupied(surfaces, [], true).Count == 2, "unlocalized unknown blocks all monitors");
+const long overlayStyles = Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE | 0x00080000L;
+Assert(FullscreenPolicy.IsKnownNonFullscreenOverlay("CodexComputerUseCursorOverlay", "codex-computer-use", overlayStyles), "computer-use cursor surface excluded from fullscreen");
+Assert(FullscreenPolicy.IsKnownNonFullscreenOverlay("CEF-OSC-WIDGET", "NVIDIA Overlay", overlayStyles), "NVIDIA overlay surface excluded from fullscreen");
+Assert(!FullscreenPolicy.IsKnownNonFullscreenOverlay("CEF-OSC-WIDGET", "other", overlayStyles) && !FullscreenPolicy.IsKnownNonFullscreenOverlay("CEF-OSC-WIDGET", null, overlayStyles) && !FullscreenPolicy.IsKnownNonFullscreenOverlay("CEF-OSC-WIDGET", "NVIDIA Overlay", 0), "unknown process or styles remain conservative");
+var confirmation = new PanelConfirmation<int>();
+Assert(!confirmation.Observe(1, 0) && !confirmation.Observe(1, 49) && confirmation.Observe(1, 50), "panel opens only after two observations at least 50 ms apart");
+confirmation.Reset(); Assert(!confirmation.Observe(1, 0) && !confirmation.Observe(1, 151) && confirmation.Observe(1, 201), "late panel observation starts a new confirmation interval");
+Assert(!confirmation.Observe(2, 202), "changed panel observation revokes confirmation");
+confirmation.Reset(); Assert(!confirmation.Observe(2, 302), "generation change revokes confirmation");
+var openedPanel = new Native.Rect { Left = -1920, Top = 1032, Right = 0, Bottom = 1080 };
+TaskbarPolicy.Exposure Probe(Func<int,int,IntPtr> hit) => TaskbarPolicy.Probe(openedPanel, 96, 7, hit);
+Assert(Probe((x,y) => x < 0 && y > 1052 && y < 1078 ? 7 : 0) == TaskbarPolicy.Exposure.Open, "probe avoids overlay and edge at negative origin");
+Assert(Probe((x,y) => 8) == TaskbarPolicy.Exposure.Hidden, "full HWND bounds with desktop input remains hidden");
+Assert(Probe((x,y) => y > 1060 ? 7 : 8) == TaskbarPolicy.Exposure.Transition, "partial reveal cannot show");
+Assert(Probe((x,y) => x == -960 ? 7 : 8) == TaskbarPolicy.Exposure.Transition, "one column alone is insufficient");
+Assert(Probe((x,y) => x == -960 ? 8 : 7) == TaskbarPolicy.Exposure.Open, "one occluded column allowed");
+Assert(Probe((x,y) => x == -960 ? 0 : 7) == TaskbarPolicy.Exposure.Unknown, "failed input query fails closed");
+Assert(TaskbarPolicy.Probe(openedPanel, 192, 7, (x,y) => 7) == TaskbarPolicy.Exposure.Unknown, "insufficient safe probe area");
+for (int cycle = 0; cycle < 10; cycle++) {
+    confirmation.Reset();
+    Assert(!confirmation.Observe(7, cycle*500) && confirmation.Observe(7, cycle*500+100), $"reopen needs fresh confirmation {cycle}");
+}
+Assert(TaskbarPolicy.TryOverlay(openedPanel, monitor, 144, out var strip) && strip.Left == -1920 && strip.Top == 1008 && strip.Bottom == 1062, "panel geometry uses physical origin and 150 percent DPI");
+var hiddenPanel = openedPanel; hiddenPanel.Top = 1079;
+Assert(!TaskbarPolicy.TryOverlay(hiddenPanel, monitor, 144, out _), "one-pixel reveal strip hides decoration");
+var transitioningPanel = openedPanel; transitioningPanel.Top += 20; transitioningPanel.Bottom += 20;
+Assert(!TaskbarPolicy.TryOverlay(transitioningPanel, monitor, 144, out _), "moving panel does not show decoration");
+Assert(!TaskbarPolicy.TryOverlay(openedPanel, monitor, 0, out _), "unknown panel DPI hides decoration");
+var narrowPanel = openedPanel; narrowPanel.Right -= 20;
+Assert(!TaskbarPolicy.TryOverlay(narrowPanel, monitor, 144, out _), "partial-width taskbar is not accepted");
+var wrongEdge = new Native.Rect { Left = -1920, Top = 0, Right = -1872, Bottom = 1080 };
+Assert(!TaskbarPolicy.TryOverlay(wrongEdge, monitor, 144, out _), "side taskbar is not accepted");
+var topMonitor = new Native.Rect { Left = 0, Top = -1080, Right = 1920, Bottom = 0 };
+var topPanel = new Native.Rect { Left = 0, Top = -48, Right = 1920, Bottom = 0 };
+Assert(TaskbarPolicy.TryOverlay(topPanel, topMonitor, 96, out var topStrip) && topStrip.Top == -64 && topStrip.Bottom == -28, "panel on monitor above origin keeps signed coordinates");
+Assert(!TaskbarPolicy.TryOverlay(openedPanel, monitor, 144, out _, 80), "panel with incomplete expected height remains hidden");
+Assert(TaskbarPolicy.TryOverlay(openedPanel, monitor, 144, out _, 48), "panel matching shell height accepted");
+bool closeAttempted = false, alive = true; int cleanupErrors = 0;
+Assert(!PanelRelease.TryRelease(() => throw new InvalidOperationException(), () => { closeAttempted = true; throw new InvalidOperationException(); }, () => alive, _ => cleanupErrors++) && closeAttempted && cleanupErrors == 2, "failed panel hide still attempts close and keeps live handle reserved");
+Assert(PanelRelease.TryRelease(() => { }, () => alive = false, () => alive, _ => { }), "panel handle released after successful retry");
 string dir = Path.Combine(Path.GetTempPath(), "garland-tests-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(dir);
 try {
     string path = Path.Combine(dir, "settings.json"); var service = new SettingsService(path);
-    Assert(service.Load() == new Settings(), "missing settings defaults");
+    Assert(SameSettings(service.Load(), new Settings()), "missing settings defaults");
     var saved = new Settings { GarlandsEnabled = false, TaskbarEnabled = false, Theme = "warmWhite", BrightnessPercent = 25, SpeedPercent = 200 };
-    service.Save(saved); Assert(service.Load() == saved, "settings round trip");
+    service.Save(saved); Assert(SameSettings(service.Load(), saved), "settings round trip");
+    string legacy = "{\"schemaVersion\":1,\"theme\":\"warmWhite\"}"; File.WriteAllText(path, legacy); var migrated = service.Load();
+    Assert(migrated.TaskbarScope == "primary" && migrated.Theme == "warmWhite" && File.ReadAllText(path) == legacy, "schema 1 migration does not write");
+    service.Save(migrated); Assert(File.ReadAllText(path).Contains("\"schemaVersion\": 4"), "explicit save upgrades schema");
+    Assert(ExecutableRules.TryNormalize([" Browser.exe ", "browser.EXE"], out var normalized) && normalized.Length == 1, "exclusions trimmed and deduplicated ignoring case");
+    Assert(!ExecutableRules.TryNormalize(["C:\\browser.exe"], out _) && !ExecutableRules.TryNormalize(["*.exe"], out _), "exclusion paths and wildcards rejected");
+    Assert(!ExecutableRules.TryNormalize(["browser.exe --other.exe"], out _), "exclusion arguments rejected");
+    foreach (string input in new[] {
+        """{"theme":"warmWhite","decorateMaximizedWindows":true}""",
+        """{"schemaVersion":3,"theme":"warmWhite"}""",
+        """{"schemaVersion":3,"theme":"warmWhite","decorateMaximizedWindows":"yes"}""",
+        """{"schemaVersion":3,"theme":"warmWhite","decorateMaximizedWindows":{}}""" }) {
+        File.WriteAllText(path, input);
+        var read = service.Load();
+        Assert(read is { SchemaVersion: 4, Theme: "warmWhite", DecorateMaximizedWindows: false } &&
+            (input.Contains("schemaVersion") || read.TaskbarScope == "primary") && File.ReadAllText(path) == input,
+            "W-T1 absent or malformed option defaults without rewriting");
+    }
+    var modern = saved with { TaskbarScope = "primary", ExcludedExecutables = ["Browser.exe"] };
+    string v2 = """{"schemaVersion":2,"garlandsEnabled":false,"taskbarEnabled":false,"taskbarScope":"primary","excludedExecutables":["Browser.exe"],"theme":"warmWhite","brightnessPercent":25,"speedPercent":200,"decorateMaximizedWindows":true}""";
+    File.WriteAllText(path, v2);
+    Assert(SameSettings(service.Load(), modern) && File.ReadAllText(path) == v2, "W-T1 migrate schema 2 in memory");
+    modern = modern with { DecorateMaximizedWindows = true };
+    service.Save(modern); var loadedModern = service.Load();
+    Assert(SameSettings(loadedModern, modern), "schema 2 preserves panel scope and exclusions");
+    service.Save(loadedModern with { GarlandsEnabled = false }); var traySave = service.Load();
+    Assert(traySave.DecorateMaximizedWindows && !traySave.GarlandsEnabled && traySave.TaskbarScope == "primary" && traySave.ExcludedExecutables.SequenceEqual(["Browser.exe"]), "tray save preserves schema 2 fields");
     File.WriteAllText(path, "{\"theme\":\"unknown\",\"brightnessPercent\":0,\"speedPercent\":900,\"extra\":true}");
     var clamped = service.Load(); Assert(clamped.Theme == "classicChristmas" && clamped.BrightnessPercent == 10 && clamped.SpeedPercent == 200 && clamped.TaskbarEnabled, "defaults unknown fields theme and ranges");
-    File.WriteAllText(path, "{\"taskbarEnabled\":\"wrong\"}"); Assert(service.Load() == new Settings() && File.Exists(Path.Combine(dir, "settings.invalid.json")), "invalid type backup");
-    File.WriteAllText(path, "{broken"); Assert(service.Load() == new Settings(), "invalid JSON");
-    string future = "{\"schemaVersion\":99,\"future\":true}"; File.WriteAllText(path, future); var newer = new SettingsService(path);
-    Assert(newer.Load() == new Settings() && newer.FutureVersion, "future schema defaults");
+    File.WriteAllText(path, "{\"taskbarEnabled\":\"wrong\"}"); Assert(SameSettings(service.Load(), new Settings()) && File.Exists(Path.Combine(dir, "settings.invalid.json")), "invalid type backup");
+    File.WriteAllText(path, "{broken"); Assert(SameSettings(service.Load(), new Settings()), "invalid JSON");
+    AppearanceScenarios.Run(Assert, service, path);
+    string future = "{\"schemaVersion\":5,\"future\":true}"; File.WriteAllText(path, future); var newer = new SettingsService(path);
+    Assert(SameSettings(newer.Load(), new Settings()) && newer.FutureVersion, "future schema defaults");
     bool blocked = false; try { newer.Save(saved); } catch (InvalidOperationException) { blocked = true; }
     Assert(blocked && File.ReadAllText(path) == future, "future schema protected");
-    newer.Save(saved, true); Assert(newer.Load() == saved && !newer.FutureVersion, "explicit future schema reset");
+    newer.Save(saved, true); Assert(SameSettings(newer.Load(), saved) && !newer.FutureVersion, "explicit future schema reset");
+    var before = File.ReadAllText(path);
+    using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read)) {
+        bool deniedWrite = false;
+        try { newer.Save(modern); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { deniedWrite = true; }
+        Assert(deniedWrite && File.ReadAllText(path) == before && Directory.GetFiles(dir, "*.tmp").Length == 0,
+            "W-T1 atomic replace failure preserves settings");
+    }
     string badPath = Path.Combine(dir, "target-directory"); Directory.CreateDirectory(badPath); bool failed = false;
     try { new SettingsService(badPath).Save(saved); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { failed = true; }
     Assert(failed && Directory.Exists(badPath), "write failure preserves destination"); Directory.Delete(badPath);
@@ -118,11 +228,12 @@ auto.Apply(false); Assert(!store.Values.ContainsKey(AutoStartManager.Name) && st
 store.Deny = true; Assert(auto.Read().Error != null, "autostart read access denied is reported");
 bool denied = false; try { auto.Apply(true); } catch (UnauthorizedAccessException) { denied = true; }
 Assert(denied && !store.Values.ContainsKey(AutoStartManager.Name), "autostart write access denied is reported");
-Assert(WindowEligibilityPolicy.IsEligible(true, true, false, true, false, 0, 800, 600), "ordinary restored window eligible");
-Assert(!WindowEligibilityPolicy.IsEligible(true, true, true, true, false, 0, 800, 600), "maximized window excluded");
-Assert(!WindowEligibilityPolicy.IsEligible(true, true, false, true, false, Native.WS_EX_TOPMOST, 800, 600), "topmost window excluded");
-Assert(!WindowEligibilityPolicy.IsEligible(true, true, false, true, true, 0, 800, 600), "owned window excluded");
-Assert(!WindowEligibilityPolicy.IsEligible(true, false, false, true, false, 0, 800, 600), "unknown style excluded");
+Assert(WindowEligibilityPolicy.IsEligible(true, true, true, false, 0, 800, 600), "ordinary restored window eligible");
+LayoutScenarios.Run();
+MaximizedScenarios.Run();
+Assert(!WindowEligibilityPolicy.IsEligible(true, true, true, false, Native.WS_EX_TOPMOST, 800, 600), "topmost window excluded");
+Assert(!WindowEligibilityPolicy.IsEligible(true, true, true, true, 0, 800, 600), "owned window excluded");
+Assert(!WindowEligibilityPolicy.IsEligible(true, false, true, false, 0, 800, 600), "unknown style excluded");
 var targetWindow = new IntPtr(10); var frameWindow = new IntPtr(20); var intermediateWindow = new IntPtr(30);
 var order = new Dictionary<IntPtr, IntPtr> { [targetWindow] = intermediateWindow, [intermediateWindow] = frameWindow, [frameWindow] = IntPtr.Zero };
 bool Exists(IntPtr h) => order.ContainsKey(h);

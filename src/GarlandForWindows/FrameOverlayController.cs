@@ -8,7 +8,7 @@ internal interface IFrameSurface
     event Action? DpiChanged;
     void Configure(Settings settings);
     void Animate(double phase);
-    void Place(Native.Rect bounds, bool preserveZOrder);
+    void Place(FrameLayout layout, bool preserveZOrder);
     void Hide();
     void Close();
 }
@@ -16,7 +16,7 @@ internal interface IFrameSurface
 internal interface IFrameEnvironment
 {
     DateTime UtcNow { get; }
-    bool StillCurrent(IntPtr hwnd, uint pid);
+    bool StillCurrent(WindowSnapshot snapshot, bool checkObstacles);
     IFrameSurface Create(IntPtr owner);
     bool IsSafeAndOwned(IntPtr frame, IntPtr owner);
     bool IsAbove(IntPtr frame, IntPtr owner);
@@ -43,30 +43,43 @@ internal sealed class FrameOverlayController : IDisposable
         this.environment = environment; this.requestRefresh = requestRefresh;
         retry = new FrameRetryGate(() => environment.UtcNow);
     }
+    private FrameMode mode;
+    private uint dpi;
+    private string? hiddenReason;
+    internal void RequestRecheck() { if (!disposed) requestRefresh(); }
     internal bool IsVisible => overlay is { IsVisible: true, HasLiveHandle: true };
     internal void Configure(Settings value) { if (disposed) return; settings = value; overlay?.Configure(value); }
     internal void Animate(double phase) { if (!disposed && IsVisible) overlay!.Animate(phase); }
     internal void Clear(string reason)
     {
-        if (overlay == null) return;
+        if (hiddenReason != reason) environment.Write($"Frame hidden reason={reason} previous={mode} dpi={dpi}");
+        hiddenReason = reason; mode = FrameMode.Hidden;
+        if (overlay == null) { RetryCleanup(); return; }
         var old = overlay; overlay = null; target = IntPtr.Zero; targetPid = 0; generation++;
         environment.Write($"Frame clear generation={generation} reason={reason}");
         try { old.Hide(); } catch (Exception e) { environment.Error("frame-hide", $"Frame hide: {e.Message}"); }
-        try { old.Close(); } catch (Exception e) { environment.Error("frame-close", $"Frame close: {e.Message}"); if (old.HasLiveHandle) pendingCleanup = old; }
+        try { old.Close(); } catch (Exception e) { environment.Error("frame-close", $"Frame close: {e.Message}"); }
+        if (old.HasLiveHandle) pendingCleanup = old;
     }
     private bool RetryCleanup()
     {
         var pending = pendingCleanup;
         if (pending == null) return true;
         try { pending.Hide(); } catch (Exception e) { environment.Error("frame-hide", $"Frame hide: {e.Message}"); }
-        try { pending.Close(); pendingCleanup = null; return true; }
-        catch (Exception e) { environment.Error("frame-cleanup", $"Frame cleanup: {e.Message}"); if (!pending.HasLiveHandle) { pendingCleanup = null; return true; } return false; }
+        try { pending.Close(); }
+        catch (Exception e) { environment.Error("frame-cleanup", $"Frame cleanup: {e.Message}"); }
+        if (!pending.HasLiveHandle) { pendingCleanup = null; return true; }
+        return false;
     }
-    internal void Update(WindowSnapshot snapshot, Native.Rect bounds, bool verifyOrder)
+    internal void Update(WindowSnapshot snapshot, FrameLayout layout, bool verifyOrder)
     {
         if (disposed) return;
         if (!RetryCleanup()) return;
-        if (!snapshot.Eligible || snapshot.Fullscreen || !environment.StillCurrent(snapshot.Handle, snapshot.ProcessId)) { Clear("ineligible or foreground changed"); return; }
+        var bounds = layout.Bounds;
+        if (layout.Mode == FrameMode.Hidden || snapshot.Maximized != (layout.Mode == FrameMode.Maximized) ||
+            (snapshot.Maximized && (!settings.DecorateMaximizedWindows || !FullscreenPolicy.StandardMaximized(snapshot.Style))) ||
+            !snapshot.Eligible || snapshot.Fullscreen) { Clear("ineligible or unexpected mode"); return; }
+        if (!environment.StillCurrent(snapshot, verifyOrder && overlay == null)) { Clear("foreground changed or obstructed"); return; }
         if (!retry.ShouldAttempt(snapshot.Handle, snapshot.ProcessId)) return;
         if (overlay != null && (target != snapshot.Handle || targetPid != snapshot.ProcessId || !overlay.HasLiveHandle)) {
             Clear("target or native handle changed");
@@ -89,18 +102,30 @@ internal sealed class FrameOverlayController : IDisposable
         }
         var active = overlay!;
         try {
-            if (!environment.StillCurrent(target, targetPid)) { Clear("target changed before placement"); return; }
-            active.Place(bounds, preserveZOrder: active.IsVisible);
-            if (!environment.StillCurrent(target, targetPid)) { Clear("target changed after placement"); return; }
+            if (!environment.StillCurrent(snapshot, verifyOrder)) { Clear("target changed or obstructed before placement"); return; }
+            active.Place(layout, preserveZOrder: active.IsVisible);
+            if (!environment.StillCurrent(snapshot, false)) { Clear("target changed after placement"); return; }
             if (!environment.IsSafeAndOwned(active.Handle, target)) { Fail("invalid owner, handle or styles"); return; }
             if (createdNow) environment.Write($"Frame shown generation={generation} target=0x{target.ToInt64():X} targetPid={targetPid} overlay=0x{active.Handle.ToInt64():X} bounds={bounds.Left},{bounds.Top},{bounds.Right},{bounds.Bottom} above={environment.IsAbove(active.Handle, target)}");
+            bool corrected = false;
             if (verifyOrder && !FrameOrder.Ensure(() => environment.IsAbove(active.Handle, target), () => {
                 environment.Error("frame-order", $"Frame order violation generation={generation} target=0x{target.ToInt64():X} overlay=0x{active.Handle.ToInt64():X}");
-                active.Place(bounds, preserveZOrder: false);
+                if (!environment.StillCurrent(snapshot, true)) return;
+                corrected = true;
+                active.Place(layout, preserveZOrder: false);
             })) { Fail("z-order correction failed"); return; }
-            if (!environment.StillCurrent(target, targetPid)) Clear("target changed after placement");
+            if (corrected) environment.Write($"Frame order corrected generation={generation}");
+            if (!environment.StillCurrent(snapshot, false)) Clear("target changed after placement");
             else if (!environment.IsSafeAndOwned(active.Handle, target)) Fail("invalid owner, handle or styles");
-            else retry.Reset();
+            else {
+                retry.Reset();
+                bool changed = mode != layout.Mode || dpi != layout.Drawing.Dpi;
+                mode = layout.Mode; dpi = layout.Drawing.Dpi; hiddenReason = null;
+                if (changed) {
+                    environment.Write($"Frame mode={mode} dpi={dpi} reason={layout.Reason}");
+                    if (!verifyOrder) RequestRecheck();
+                }
+            }
         } catch (Exception e) { environment.Error("frame-update", $"Frame update generation={generation}: {e.Message}"); Fail("update failure"); }
     }
     private void Fail(string reason) { retry.Failed(target, targetPid); Clear(reason); }

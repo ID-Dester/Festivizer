@@ -1,14 +1,15 @@
 param(
     [ValidateSet('Debug','Release')][string]$Configuration = 'Release',
+    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version = '0.5.0',
     [switch]$Interactive,
-    [ValidateSet('','hang','crash','pass')][string]$SelfTest = '',
+    [ValidateSet('','hang','hangwindow','crash','pass','mismatch','partial','contradiction','invalidstatus')][string]$SelfTest = '',
     [int]$TestBudgetSeconds = 0,
     [string]$BudgetReason = ''
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $runId = 'desktop-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff') + '-' + [Guid]::NewGuid().ToString('N')
-$dir = Join-Path $root "artifacts\validation\0.2.3\$runId"
+$dir = Join-Path $root "artifacts\validation\$Version\$runId"
 $budget = if ($Interactive) { 90 } else { 30 }
 if ($TestBudgetSeconds -ne 0) {
     if ($SelfTest -eq '' -or $TestBudgetSeconds -lt 1 -or [string]::IsNullOrWhiteSpace($BudgetReason)) { throw 'A budget override requires a self-test, a positive value and an explicit reason.' }
@@ -47,7 +48,7 @@ public static class SupervisorWindows {
     if ($SelfTest -ne '') { $info.ArgumentList.Add("--supervisor-test-$SelfTest") }
     $info.UseShellExecute = $false; $info.CreateNoWindow = $true
     $info.RedirectStandardOutput = $true; $info.RedirectStandardError = $true
-    $info.Environment['FESTIVIZER_RUN_ID'] = $runId; $info.Environment['FESTIVIZER_RUN_DIR'] = $dir
+    $info.Environment['FESTIVIZER_RUN_ID'] = $runId; $info.Environment['FESTIVIZER_RUN_DIR'] = $dir; $info.Environment['FESTIVIZER_VERSION'] = $Version
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $process = [Diagnostics.Process]::Start($info)
     if ($null -eq $process) { throw 'Process.Start returned null' }
@@ -71,11 +72,12 @@ public static class SupervisorWindows {
     if (-not $state.timeout -and $state.stopConfirmed -and (Test-Path -LiteralPath $childSummary)) {
         $child = Get-Content -Raw -LiteralPath $childSummary | ConvertFrom-Json
         $required = @('desktop','low_level','foreground','popup','controller','cleanup')
-        $resultsValid = $null -ne $child.results
+        $resultsValid = $null -ne $child.results -and $child.runId -ceq $runId -and $child.processId -eq $state.childPid -and $child.configuration -eq $Configuration
         foreach ($name in $required) { if ($null -eq $child.results.$name) { $resultsValid = $false } }
         $statuses = @($child.results.PSObject.Properties | ForEach-Object { $_.Value })
-        if ($state.childExitCode -eq 0 -and ($statuses.Count -lt $required.Count -or @($statuses | Where-Object { $_ -ne 'PASS' }).Count -ne 0)) { $resultsValid = $false }
-        if ($resultsValid -and $state.childExitCode -eq $child.exitCode -and $state.childExitCode -in 0,1,2,3) {
+        if ($statuses.Count -lt $required.Count -or @($statuses | Where-Object { $_ -notin @('PASS','FAIL','SKIP','BLOCKED','NOT_RUN') }).Count -gt 0) { $resultsValid = $false }
+        $expectedExit = if ($statuses -contains 'FAIL') { 1 } elseif ($statuses -contains 'BLOCKED') { 3 } elseif ($statuses -contains 'SKIP') { 2 } elseif ($statuses -contains 'NOT_RUN') { 3 } else { 0 }
+        if ($resultsValid -and $state.childExitCode -eq $child.exitCode -and $state.childExitCode -eq $expectedExit -and $state.childExitCode -in 0,1,2,3) {
             $state.status = @('PASS','FAIL','SKIP','BLOCKED')[$state.childExitCode]
         } else { $state.status = 'FAIL'; $state.error = 'child exit code and summary do not match' }
     } elseif (-not $state.timeout) { $state.status = 'FAIL'; $state.error = 'child summary missing or process exit unconfirmed' }

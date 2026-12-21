@@ -1,8 +1,8 @@
-param([ValidateSet('Debug','Release')][string]$Configuration = 'Release')
+param([ValidateSet('Debug','Release')][string]$Configuration = 'Release', [ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version = '0.5.0')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $runId = 'logic-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff') + '-' + [Guid]::NewGuid().ToString('N')
-$dir = Join-Path $root "artifacts\validation\0.2.2\$runId"
+$dir = Join-Path $root "artifacts\validation\$Version\$runId"
 New-Item -ItemType Directory -Path $dir -Force | Out-Null
 $dll = Join-Path $PSScriptRoot "GarlandForWindows.Tests\bin\$Configuration\net10.0\GarlandForWindows.Tests.dll"
 $dotnet = 'C:\Program Files\dotnet\dotnet.exe'

@@ -6,6 +6,13 @@ internal sealed class RefreshScheduler(Action<Action> post, Action refresh) : ID
     private readonly object gate = new();
     private bool pending, disposed;
 
+    internal WinEventRouter.Kind Route(uint ev, int objectId, int childId)
+    {
+        var kind = WinEventRouter.Route(ev, objectId, childId);
+        if (kind is WinEventRouter.Kind.Foreground or WinEventRouter.Kind.Menu) Request();
+        return kind;
+    }
+
     internal void Request()
     {
         lock (gate) {

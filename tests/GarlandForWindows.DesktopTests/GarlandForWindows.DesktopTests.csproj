@@ -10,8 +10,20 @@
     <Compile Include="../../src/GarlandForWindows/WpfFrameEnvironment.cs" Link="WpfFrameEnvironment.cs" />
     <Compile Include="../../src/GarlandForWindows/WindowTracker.cs" Link="WindowTracker.cs" />
     <Compile Include="../../src/GarlandForWindows/GeometryPolicy.cs" Link="GeometryPolicy.cs" />
+    <Compile Include="../../src/GarlandForWindows/FrameLayoutPolicy.cs" Link="FrameLayoutPolicy.cs" />
+    <Compile Include="../../src/GarlandForWindows/MonitorSelection.cs" Link="MonitorSelection.cs" />
+    <Compile Include="../../src/GarlandForWindows/MonitorProvider.cs" Link="MonitorProvider.cs" />
+    <Compile Include="../../src/GarlandForWindows/TaskbarPolicy.cs" Link="TaskbarPolicy.cs" />
+    <Compile Include="../../src/GarlandForWindows/TaskbarTracker.cs" Link="TaskbarTracker.cs" />
+    <Compile Include="../../src/GarlandForWindows/VisibilityPolicy.cs" Link="VisibilityPolicy.cs" />
+    <Compile Include="../../src/GarlandForWindows/FullscreenPolicy.cs" Link="FullscreenPolicy.cs" />
+    <Compile Include="../../src/GarlandForWindows/FullscreenTracker.cs" Link="FullscreenTracker.cs" />
     <Compile Include="../../src/GarlandForWindows/GarlandOverlay.cs" Link="GarlandOverlay.cs" />
+    <Compile Include="../../src/GarlandForWindows/SettingsWindow.cs" Link="SettingsWindow.cs" />
+    <Compile Include="../../src/GarlandForWindows/AutoStartService.cs" Link="AutoStartService.cs" />
+    <Compile Include="../../src/GarlandForWindows/AutoStartCommand.cs" Link="AutoStartCommand.cs" />
+    <Compile Include="../../src/GarlandForWindows/AutoStartManager.cs" Link="AutoStartManager.cs" />
     <Compile Include="../../src/GarlandForWindows/SettingsService.cs" Link="SettingsService.cs" />
     <Compile Include="../../src/GarlandForWindows/Diagnostics.cs" Link="Diagnostics.cs" />
   </ItemGroup>
-</Project>
+  <ItemGroup><Compile Include="../../src/GarlandForWindows/Animation.cs" Link="Animation.cs" /><Resource Include="../../src/GarlandForWindows/Festivizer.ico" Link="Festivizer.ico" /><Compile Include="../../src/GarlandForWindows/AnimationTimer.cs" Link="AnimationTimer.cs" /></ItemGroup></Project>

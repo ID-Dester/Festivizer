@@ -31,6 +31,22 @@ internal sealed class MenuObservation(MenuState expected, MenuContext context)
 }
 internal static class ValidationWait
 {
+    internal readonly record struct CancelResult(bool Attempted, bool Sent, int Error, string Reason);
+    internal static CancelResult CancelPopup(uint expectedPid, Func<uint> readPid, Func<bool> post, Func<int> error)
+    {
+        if (expectedPid == 0 || readPid() != expectedPid) return new(false, false, 0, "target changed");
+        bool sent = post();
+        return new(true, sent, sent ? 0 : error(), sent ? "queued; processing unconfirmed" : "post failed");
+    }
+    internal static string Cleanup(params (string Name, Func<bool> Run)[] steps)
+    {
+        var errors = new List<string>();
+        foreach (var step in steps) {
+            try { if (!step.Run()) errors.Add(step.Name + " failed"); }
+            catch (Exception e) { errors.Add($"{step.Name}: {e.Message}"); }
+        }
+        return string.Join("; ", errors);
+    }
     internal static FocusState Classify(bool desktopAvailable, IntPtr expected, IntPtr foreground, IntPtr overlay)
     {
         if (!desktopAvailable) return FocusState.Blocked;

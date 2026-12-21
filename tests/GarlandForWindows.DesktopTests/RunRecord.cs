@@ -19,7 +19,7 @@ internal sealed class RunRecord : IDisposable
     internal RunRecord(string[] args)
     {
         root = FindRoot(); RunId = Environment.GetEnvironmentVariable("FESTIVIZER_RUN_ID") ?? $"{DateTimeOffset.Now:yyyyMMdd-HHmmss-fff}-{Guid.NewGuid():N}";
-        RunDirectory = Environment.GetEnvironmentVariable("FESTIVIZER_RUN_DIR") ?? Path.Combine(root, "artifacts", "validation", "0.2.3", RunId); Directory.CreateDirectory(RunDirectory);
+        RunDirectory = Environment.GetEnvironmentVariable("FESTIVIZER_RUN_DIR") ?? Path.Combine(root, "artifacts", "validation", Environment.GetEnvironmentVariable("FESTIVIZER_VERSION") ?? "0.5.0", RunId); Directory.CreateDirectory(RunDirectory);
         output = new StreamWriter(Path.Combine(RunDirectory, "stdout.txt")) { AutoFlush = true };
         error = new StreamWriter(Path.Combine(RunDirectory, "stderr.txt")) { AutoFlush = true };
         Console.SetOut(new Tee(originalOut, output)); Console.SetError(new Tee(originalError, error));

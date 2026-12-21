@@ -34,6 +34,11 @@ internal sealed class GarlandOverlay : Window
             safety.Prepare();
         };
     }
+    internal void PlaceFrame(FrameLayout layout, bool preserveZOrder)
+    {
+        visual.SetDrawing(layout.Drawing);
+        Place(layout.Bounds, Native.HWND_TOP, preserveZOrder);
+    }
     internal void Place(Native.Rect r, IntPtr insertAfter, bool preserveZOrder = false)
     {
         if (r.Width <= 0 || r.Height <= 0) { Hide(); return; }
@@ -47,24 +52,47 @@ internal sealed class GarlandOverlay : Window
 
 internal sealed class GarlandVisual(bool frame) : FrameworkElement
 {
-    private sealed record Bulb(Point Position, int Index, int Side, Brush Glow, Brush Fill);
+    private readonly record struct Bulb(Point Position, int Index, int Side, double Distance);
+    private sealed class Light
+    {
+        internal readonly SolidColorBrush Fill = new();
+        internal readonly RadialGradientBrush Glow = new(Colors.Transparent, Colors.Transparent);
+
+        internal void Set(int rgb)
+        {
+            var c = Color.FromRgb((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
+            if (Fill.Color == c) return;
+            Fill.Color = c;
+            Glow.GradientStops[0].Color = Color.FromArgb(75, c.R, c.G, c.B);
+            Glow.GradientStops[1].Color = Color.FromArgb(0, c.R, c.G, c.B);
+        }
+    }
+    private readonly Light[] lights = Enumerable.Range(0, 6).Select(_ => new Light()).ToArray();
+    internal int BulbCount => bulbs.Count;
     private readonly List<Bulb> bulbs = [];
     private readonly List<StreamGeometry> wires = [];
-    private static readonly Pen Wire = MakeWire();
+    private Pen wire = MakeWire(1.5);
+    private FrameDrawing drawing;
+    private Geometry? clip;
+    internal void SetDrawing(FrameDrawing value)
+    {
+        if (drawing == value) return;
+        drawing = value;
+        InvalidateCache();
+    }
     private double cachedWidth = -1, cachedHeight = -1;
-    private string theme = "classicChristmas";
-    private double brightness = 1;
+    private Settings settings = new();
     internal double Phase { get; set; }
     internal event Action<Exception>? RenderFailed;
     internal void InvalidateCache() { cachedWidth = -1; InvalidateVisual(); }
-    private static Pen MakeWire() { var pen = new Pen(new SolidColorBrush(Color.FromRgb(20,65,40)), 1.5); pen.Freeze(); return pen; }
-    internal void Configure(Settings s) { if (theme != s.Theme) { theme = s.Theme; cachedWidth = -1; } brightness = s.BrightnessPercent / 100.0; InvalidateVisual(); }
-    private Color[] Palette() => theme switch {
-        "warmWhite" => [Color.FromRgb(255,225,166)],
-        "coldWhite" => [Color.FromRgb(220,238,255)],
-        "multicolor" => [Color.FromRgb(255,65,55), Color.FromRgb(255,146,61), Color.FromRgb(255,210,45), Color.FromRgb(70,225,110), Color.FromRgb(65,150,255), Color.FromRgb(190,120,255)],
-        _ => [Color.FromRgb(255,65,55), Color.FromRgb(70,225,110), Color.FromRgb(255,210,45), Color.FromRgb(65,150,255)]
-    };
+    private static Pen MakeWire(double width) { var pen = new Pen(new SolidColorBrush(Color.FromRgb(20,65,40)), width); pen.Freeze(); return pen; }
+    internal void Configure(Settings s)
+    {
+        if (settings.BulbDensityPercent != s.BulbDensityPercent) cachedWidth = -1;
+        if (settings.WireThicknessDip != s.WireThicknessDip) wire = MakeWire(s.WireThicknessDip);
+        settings = s;
+        InvalidateVisual();
+    }
     protected override void OnRender(DrawingContext dc)
     {
         base.OnRender(dc);
@@ -74,33 +102,70 @@ internal sealed class GarlandVisual(bool frame) : FrameworkElement
     private void DrawGarland(DrawingContext dc)
     {
         double w = ActualWidth, h = ActualHeight;
-        if (w < 24 || h < 24) return;
+        if (frame ? drawing.Mode == FrameMode.Hidden : w < 24 || h < 24) return;
         if (w != cachedWidth || h != cachedHeight) Rebuild(w, h);
-        foreach (var path in wires) dc.DrawGeometry(null, Wire, path);
+        if (clip != null) dc.PushClip(clip);
+        foreach (var path in wires) dc.DrawGeometry(null, wire, path);
+        var colors = Animation.Palette(settings);
+        for (int i = 0; i < colors.Length; i++)
+            lights[i].Set(settings.AnimationMode == "colorCycle" ? Animation.Cycle(colors, i, Phase) : colors[i]);
         foreach (var b in bulbs) {
-            double intensity = brightness * (.55 + .45 * (Math.Sin(Phase * 1.7 + b.Index * 2.13 + b.Side) + 1) / 2);
-            dc.PushOpacity(intensity); dc.DrawEllipse(b.Glow, null, b.Position, 9, 9); dc.DrawEllipse(b.Fill, null, b.Position, 3.5, 4.5); dc.Pop();
+            var light = lights[(b.Index + b.Side) % colors.Length];
+            double intensity = Animation.Intensity(settings, Phase, b.Index, b.Side, b.Distance);
+            dc.PushOpacity(intensity); dc.DrawEllipse(light.Glow, null, b.Position, 9, 9); dc.DrawEllipse(light.Fill, null, b.Position, 3.5, 4.5); dc.Pop();
         }
+        if (clip != null) dc.Pop();
     }
     private void Rebuild(double w, double h)
     {
-        cachedWidth = w; cachedHeight = h; wires.Clear(); bulbs.Clear(); var colors = Palette();
-        AddSide(new Point(12,12), new Point(w-12,12), 0, colors);
-        if (frame) { AddSide(new Point(w-12,12), new Point(w-12,h-12), 1, colors); AddSide(new Point(w-12,h-12), new Point(12,h-12), 2, colors); AddSide(new Point(12,h-12), new Point(12,12), 3, colors); }
-    }
-    private void AddSide(Point a, Point b, int side, Color[] colors)
-    {
-        Vector d = b - a; double length = d.Length; if (length < 1) return;
-        d.Normalize(); Vector normal = new(-d.Y, d.X); int count = Math.Max(1, (int)(length / 42));
-        var path = new StreamGeometry(); using (var ctx = path.Open()) {
-            ctx.BeginFigure(a, false, false);
-            for (int i = 0; i < count; i++) ctx.QuadraticBezierTo(a + d * (length * (i + .5) / count) + normal * 3, a + d * (length * (i + 1) / count), true, false);
+        cachedWidth = w; cachedHeight = h; wires.Clear(); bulbs.Clear();
+        var path = new StreamGeometry();
+        using (var ctx = path.Open()) {
+            if (!frame) {
+                ctx.BeginFigure(new Point(12, 12), false, false);
+                AddSide(ctx, new Point(12, 12), new Point(w - 12, 12), 0, 0, w - 24);
+            } else {
+                var dpi = VisualTreeHelper.GetDpi(this);
+                Rect Dip(Native.Rect r) => new(r.Left / dpi.DpiScaleX, r.Top / dpi.DpiScaleY,
+                    r.Width / dpi.DpiScaleX, r.Height / dpi.DpiScaleY);
+                clip = new CombinedGeometry(GeometryCombineMode.Exclude,
+                    new RectangleGeometry(Dip(drawing.Clip)), new RectangleGeometry(Dip(drawing.Buttons)));
+                clip.Freeze();
+                // The right leg runs inside the reserved scrollbar strip's inner edge.
+                // Keep the bottom leg at the window edge so clipping cannot create a second taskbar row.
+                if (drawing.Mode == FrameMode.Maximized) w = Math.Min(w, Dip(drawing.Clip).Right);
+                double i = drawing.InsetDip;
+                if (Math.Min(w, h) <= 2 * i) return;
+                double r = Math.Min(drawing.RadiusDip, Math.Min(w, h) / 2 - i);
+                Point[] corners = [new(i, i), new(w-i, i), new(w-i, h-i), new(i, h-i)];
+                Vector[] directions = [new(1,0), new(0,1), new(-1,0), new(0,-1)];
+                double arc = Math.PI * r / 2;
+                double total = 2 * (w + h - 4 * i - 4 * r) + 4 * arc;
+                double offset = 0;
+                ctx.BeginFigure(corners[0] + directions[0] * r, false, true);
+                for (int side = 0; side < 4; side++) {
+                    int next = (side + 1) % 4;
+                    AddSide(ctx, corners[side] + directions[side] * r,
+                        corners[next] - directions[side] * r, side, offset, total);
+                    offset += (corners[next] - corners[side]).Length - 2 * r + arc;
+                    if (r > 0) ctx.ArcTo(corners[next] + directions[next] * r, new(r, r),
+                        0, false, SweepDirection.Clockwise, true, true);
+                }
+            }
         }
         path.Freeze(); wires.Add(path);
+    }
+    private void AddSide(StreamGeometryContext ctx, Point a, Point b, int side, double offset, double total)
+    {
+        Vector d = b - a; double length = d.Length;
+        if (length < 24) { ctx.LineTo(b, true, false); return; }
+        d.Normalize(); Vector normal = new(-d.Y, d.X); int count = Math.Max(1, (int)(length / (4200.0 / settings.BulbDensityPercent)));
         for (int i = 0; i < count; i++) {
-            Point p = a + d * (length * (i + .5) / count) + normal * 3; Color c = colors[(i + side) % colors.Length];
-            var glow = new RadialGradientBrush(Color.FromArgb(75,c.R,c.G,c.B), Color.FromArgb(0,c.R,c.G,c.B)); glow.Freeze();
-            var fill = new SolidColorBrush(c); fill.Freeze(); bulbs.Add(new Bulb(p, i, side, glow, fill));
+            double middle = length * (i + .5) / count;
+            Point center = a + d * middle;
+            ctx.QuadraticBezierTo(center + normal * 3, a + d * (length * (i + 1) / count), true, false);
+            // The curve passes through half the control point displacement at t = 0.5.
+            bulbs.Add(new Bulb(center + normal * 1.5, i, side, (offset + middle) / total));
         }
     }
 }
