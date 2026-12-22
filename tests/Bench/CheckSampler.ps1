@@ -1,16 +1,16 @@
-param([ValidatePattern('^[a-zA-Z0-9_-]+$')][string]$Folder='final09')
+param([ValidatePattern('^[a-zA-Z0-9_-]+$')][string]$Folder='final09', [ValidateSet('0.9.0','1.0.0')][string]$Version='0.9.0')
 $ErrorActionPreference='Stop'
 $root = Join-Path $PSScriptRoot "../../artifacts/sampler-$([guid]::NewGuid())"
 New-Item -ItemType Directory -Path "$root/tests" | Out-Null
 # Isolate the sampler from artifacts/tools to exercise the missing-counters path.
 Copy-Item "$PSScriptRoot/../Measure-ProcessResources.ps1" "$root/tests/"
 $marker = Join-Path $root 'ready'
-$exe = Join-Path $PSScriptRoot "../../artifacts/$Folder/0.9.0/GarlandForWindows.exe"
+$exe = Join-Path $PSScriptRoot "../../artifacts/$Folder/$Version/GarlandForWindows.exe"
 $p = Start-Process $exe -ArgumentList "hidden `"$marker`"" -PassThru -WindowStyle Hidden
 try {
     for ($i=0; $i -lt 100 -and !(Test-Path $marker) -and !$p.HasExited; $i++) { Start-Sleep -Milliseconds 100 }
     if (!(Test-Path $marker)) { throw 'No test process' }
-    foreach ($v in '0.5.0','0.9.0') {
+    foreach ($v in '0.5.0',$Version) {
         & "$root/tests/Measure-ProcessResources.ps1" -TargetProcessId $p.Id -Version $v -Mode hidden -WarmupSeconds 1 -DurationSeconds 2 -SampleSeconds 1 2>&1 | Out-Null
         $code = $LASTEXITCODE
         $s = Get-Content "$root/artifacts/validation/$v/*/summary.json" -Raw | ConvertFrom-Json

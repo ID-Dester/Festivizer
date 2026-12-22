@@ -1,6 +1,6 @@
 param(
     [ValidateSet('Debug','Release')][string]$Configuration = 'Release',
-    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version = '0.9.0',
+    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version = '1.0.0',
     [switch]$Interactive,
     [ValidateSet('','hang','hangwindow','crash','pass','mismatch','partial','contradiction','invalidstatus')][string]$SelfTest = '',
     [int]$TestBudgetSeconds = 0,

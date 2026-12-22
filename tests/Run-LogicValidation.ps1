@@ -1,4 +1,4 @@
-param([ValidateSet('Debug','Release')][string]$Configuration = 'Release', [ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version = '0.9.0')
+param([ValidateSet('Debug','Release')][string]$Configuration = 'Release', [ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version = '1.0.0')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $runId = 'logic-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff') + '-' + [Guid]::NewGuid().ToString('N')

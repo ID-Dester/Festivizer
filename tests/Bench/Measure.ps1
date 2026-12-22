@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][ValidateSet('0.5.0','0.9.0')][string]$Version,
+param([Parameter(Mandatory)][ValidateSet('0.5.0','0.9.0','1.0.0')][string]$Version,
     [ValidateRange(1,30)][int]$Warmup=5, [ValidateRange(1,75)][int]$Duration=15,
     [ValidateRange(1,10)][int]$Repeat=3, [switch]$Gpu,
     [ValidatePattern('^[a-zA-Z0-9_-]+$')][string]$Folder="bench",
