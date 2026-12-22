@@ -16,6 +16,7 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        GarlandOverlay.ConfigureRendering();
         using var record = new RunRecord(args);
         if (args.Contains("--supervisor-test-hangwindow")) {
             var hung = new Window { ShowInTaskbar = false, ShowActivated = false };
@@ -112,6 +113,8 @@ internal static class Program
                 AppearanceTests.Render();
                 Check(true, phase, "V-T2 bitmap DPI and limits");
                 await AppearanceTests.Preview();
+                await AppearanceTests.Lifecycle();
+                Check(true, phase, "S03 isolated settings lifecycle");
                 Check(true, phase, "V-T3 V-T4 preview, tray and timer");
                 RenderScenarios.Run();
                 Check(true, phase, "G-T3 bitmap clipping, corners and cache");

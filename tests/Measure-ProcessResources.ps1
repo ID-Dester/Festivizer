@@ -49,9 +49,11 @@ $lastCpu = $null; $lastTime = $null; $status = 'PASS'; $problem = $null
 $counterPath = Join-Path $root 'artifacts\tools\dotnet-counters.exe'
 $counterProcess = $null; $counterStatus = 'NOT_RUN'; $counterError = $null; $counterAttempted = $false
 try {
-    while ($clock.Elapsed.TotalSeconds -lt ($WarmupSeconds + $DurationSeconds)) {
+    Start-Sleep -Seconds $WarmupSeconds
+    $end = $clock.Elapsed.TotalSeconds + $DurationSeconds
+    while ($true) {
         $process.Refresh()
-        if ($process.HasExited -or $process.StartTime.ToUniversalTime() -ne $startTime) { throw 'Target process exited or identity changed.' }
+        if ($process.HasExited -or $process.Path -ne $exePath -or $process.StartTime.ToUniversalTime() -ne $startTime) { throw 'Target process exited or identity changed.' }
         $elapsed = $clock.Elapsed.TotalSeconds
         $cpu = $process.TotalProcessorTime.TotalSeconds
         if ($elapsed -ge $WarmupSeconds -and -not $counterAttempted) {
@@ -76,8 +78,10 @@ try {
             $samples.Add([pscustomobject]@{ elapsedSeconds=[math]::Round($elapsed,3); cpuPercent=[math]::Round($cpuPercent,3); workingSet=$process.WorkingSet64; privateBytes=$process.PrivateMemorySize64; handles=$process.HandleCount; hwndCount=$hwndCount; gdi=[GarlandProcessResources]::GetGuiResources($process.Handle,0); user=[GarlandProcessResources]::GetGuiResources($process.Handle,1) })
         }
         $lastCpu = $cpu; $lastTime = $elapsed
-        Start-Sleep -Seconds $SampleSeconds
+        if ($elapsed -ge $end) { break }
+        Start-Sleep -Seconds ([math]::Min($SampleSeconds, $end - $elapsed))
     }
+    if ((Get-FileHash -LiteralPath $exePath).Hash -ne $exeHash -or (Get-FileHash -LiteralPath $dllPath).Hash -ne $dllHash) { throw "Target files changed." }
     if ($samples.Count -eq 0) { throw 'No measurements were collected.' }
 } catch { $status = 'FAIL'; $problem = $_.Exception.Message }
 if ($null -ne $counterProcess) {
@@ -98,3 +102,4 @@ $summary = [ordered]@{ runId=$runId; status=$status; error=$problem; version=$Ve
 $summary | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 -LiteralPath (Join-Path $dir 'summary.json')
 Write-Output "RUN $runId status=$status samples=$($samples.Count) directory=$dir"
 if ($status -ne 'PASS') { exit 1 }
+exit 0

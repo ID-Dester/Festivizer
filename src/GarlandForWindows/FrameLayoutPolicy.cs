@@ -44,8 +44,13 @@ internal static class FrameLayoutPolicy
             if (!GeometryPolicy.CoversMonitor(r, screen.Work)) return FrameLayout.Hidden("maximized outside work tolerance");
         }
 
-        bool spans = !Contains(screen.Bounds, r, 2) &&
-            screens.Any(m => m.Key != screen.Key && Valid(Intersect(r, m.Bounds)));
+        bool spans = false;
+        if (!Contains(screen.Bounds, r, 2)) {
+            for (int i = 0; i < screens.Count; i++) {
+                var other = screens[i];
+                if (other.Key != screen.Key && Valid(Intersect(r, other.Bounds))) { spans = true; break; }
+            }
+        }
         int margin = VisibilityPolicy.DipToPixels(RestoredMargin, screen.Dpi);
         if (r.Left < int.MinValue + margin || r.Top < int.MinValue + margin ||
             r.Right > int.MaxValue - margin || r.Bottom > int.MaxValue - margin)
@@ -64,9 +69,11 @@ internal static class FrameLayoutPolicy
             if (screen.FrameBottom is int bottom) clip.Bottom = Math.Min(clip.Bottom, bottom);
         }
         if (!Valid(bounds) || !Valid(clip)) return FrameLayout.Hidden("empty drawing");
-        foreach (var m in screens)
+        for (int i = 0; i < screens.Count; i++) {
+            var m = screens[i];
             if (occupied.Contains(m.Key) && Valid(Intersect(clip, m.Bounds)))
                 return FrameLayout.Hidden("fullscreen intersection");
+        }
 
         var buttons = Intersect(window.CaptionButtons, r);
         if (!Valid(buttons)) {

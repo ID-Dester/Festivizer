@@ -10,8 +10,8 @@ public partial class App : System.Windows.Application
         base.OnStartup(e);
         mutex = new Mutex(true, @"Local\GarlandForWindows.MVP", out bool created);
         if (!created) { mutex.Dispose(); mutex = null; Shutdown(); return; }
-        try { Diagnostics.WriteBuildIdentity(); host = new ApplicationHost(Dispatcher); host.Start(); }
-        catch (Exception ex) { Diagnostics.Write($"Startup error: {ex}"); host?.Dispose(); Shutdown(1); }
+        try { GarlandOverlay.ConfigureRendering(); Diagnostics.WriteBuildIdentity(); host = new ApplicationHost(Dispatcher); host.Start(); }
+        catch (Exception ex) { Diagnostics.Write($"Startup error: {Diagnostics.Describe(ex)}"); host?.Dispose(); Shutdown(1); }
     }
     protected override void OnExit(ExitEventArgs e)
     {

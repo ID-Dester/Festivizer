@@ -17,7 +17,7 @@ internal sealed class HookRegistry(Func<IntPtr, bool> unhook, Action<string> log
         disposed = true;
         foreach (var hook in hooks) {
             try { if (!unhook(hook)) log("UnhookWinEvent failed"); }
-            catch (Exception e) { log($"Unhook: {e.Message}"); }
+            catch (Exception e) { log($"Unhook: {Diagnostics.Describe(e)}"); }
         }
         hooks.Clear();
     }

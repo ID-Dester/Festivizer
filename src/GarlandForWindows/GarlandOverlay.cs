@@ -11,6 +11,11 @@ namespace GarlandForWindows;
 
 internal sealed class GarlandOverlay : Window
 {
+    // Configure before the first HWND. Changing individual HwndTargets after creation
+    // still retained native handles on repeated window creation (see Performance_0.9).
+    internal static void ConfigureRendering() =>
+        RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
+
     private readonly GarlandVisual visual;
     private IntPtr handle;
     private OverlaySafety? safety;
@@ -23,7 +28,7 @@ internal sealed class GarlandOverlay : Window
         ShowInTaskbar = false; ShowActivated = false; Focusable = false; ResizeMode = ResizeMode.NoResize;
         visual = new GarlandVisual(frame); Content = visual;
         visual.RenderFailed += error => {
-            Diagnostics.Error(frame ? "frame-render" : "taskbar-render", $"Overlay render error: {error.Message}");
+            Diagnostics.Error(frame ? "frame-render" : "taskbar-render", $"Overlay render error: {Diagnostics.Describe(error)}");
             Dispatcher.BeginInvoke(() => { if (IsVisible) Hide(); });
         };
         DpiChanged += (_, _) => { visual.InvalidateCache(); OverlayDpiChanged?.Invoke(); };
@@ -47,21 +52,37 @@ internal sealed class GarlandOverlay : Window
         safety.Place(r, insertAfter, () => { if (IsVisible) return false; Show(); return true; }, Hide, preserveZOrder);
     }
     internal void Configure(Settings s) => visual.Configure(s);
-    internal void Animate(double phase) { visual.Phase = phase; visual.InvalidateVisual(); }
+    internal void Animate(double phase) => visual.Animate(phase);
 }
 
 internal sealed class GarlandVisual(bool frame) : FrameworkElement
 {
-    private readonly record struct Bulb(Point Position, int Index, int Side, double Distance);
+    private readonly record struct Bulb(Point Position, int Index, int Side, double Distance, ImageBrush Lamp);
     private sealed class Light
     {
         internal readonly SolidColorBrush Fill = new();
         internal readonly RadialGradientBrush Glow = new(Colors.Transparent, Colors.Transparent);
 
+        private ImageSource? sprite;
+        internal ImageSource Sprite()
+        {
+            if (sprite != null) return sprite;
+            var drawing = new DrawingVisual();
+            using (var context = drawing.RenderOpen()) {
+                context.DrawEllipse(Glow, null, new Point(10, 10), 9, 9);
+                context.DrawEllipse(Fill, null, new Point(10, 10), 3.5, 4.5);
+            }
+            var image = new System.Windows.Media.Imaging.RenderTargetBitmap(40, 40, 192, 192, PixelFormats.Pbgra32);
+            image.Render(drawing);
+            image.Freeze();
+            return sprite = image;
+        }
+
         internal void Set(int rgb)
         {
             var c = Color.FromRgb((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
             if (Fill.Color == c) return;
+            sprite = null;
             Fill.Color = c;
             Glow.GradientStops[0].Color = Color.FromArgb(75, c.R, c.G, c.B);
             Glow.GradientStops[1].Color = Color.FromArgb(0, c.R, c.G, c.B);
@@ -83,6 +104,23 @@ internal sealed class GarlandVisual(bool frame) : FrameworkElement
     private double cachedWidth = -1, cachedHeight = -1;
     private Settings settings = new();
     internal double Phase { get; set; }
+    internal void Animate(double phase)
+    {
+        Phase = phase;
+        // WPF retains the drawing. Only brush properties vary between layout changes.
+        if (settings.AnimationMode == "colorCycle") UpdateColors();
+        else if (settings.AnimationMode is "twinkle" or "wave") {
+            foreach (var b in bulbs)
+                b.Lamp.Opacity = Animation.Intensity(settings, phase, b.Index, b.Side, b.Distance);
+        }
+    }
+
+    private void UpdateColors()
+    {
+        var colors = Animation.Palette(settings);
+        for (int i = 0; i < colors.Length; i++)
+            lights[i].Set(settings.AnimationMode == "colorCycle" ? Animation.Cycle(colors, i, Phase) : colors[i]);
+    }
     internal event Action<Exception>? RenderFailed;
     internal void InvalidateCache() { cachedWidth = -1; InvalidateVisual(); }
     private static Pen MakeWire(double width) { var pen = new Pen(new SolidColorBrush(Color.FromRgb(20,65,40)), width); pen.Freeze(); return pen; }
@@ -107,13 +145,24 @@ internal sealed class GarlandVisual(bool frame) : FrameworkElement
         if (clip != null) dc.PushClip(clip);
         foreach (var path in wires) dc.DrawGeometry(null, wire, path);
         var colors = Animation.Palette(settings);
-        for (int i = 0; i < colors.Length; i++)
-            lights[i].Set(settings.AnimationMode == "colorCycle" ? Animation.Cycle(colors, i, Phase) : colors[i]);
+        UpdateColors();
+        // Static and cycle use the same brightness across all lights. One layer
+        // avoids a full software opacity surface per bulb and leaves the wire alone.
+        bool pulse = settings.AnimationMode is "twinkle" or "wave";
+        bool dim = !pulse && settings.BrightnessPercent < 100;
+        if (dim) dc.PushOpacity(settings.BrightnessPercent / 100.0);
         foreach (var b in bulbs) {
             var light = lights[(b.Index + b.Side) % colors.Length];
-            double intensity = Animation.Intensity(settings, Phase, b.Index, b.Side, b.Distance);
-            dc.PushOpacity(intensity); dc.DrawEllipse(light.Glow, null, b.Position, 9, 9); dc.DrawEllipse(light.Fill, null, b.Position, 3.5, 4.5); dc.Pop();
+            if (pulse) {
+                b.Lamp.ImageSource = light.Sprite();
+                b.Lamp.Opacity = Animation.Intensity(settings, Phase, b.Index, b.Side, b.Distance);
+                dc.DrawRectangle(b.Lamp, null, new Rect(b.Position.X - 10, b.Position.Y - 10, 20, 20));
+            } else {
+                dc.DrawEllipse(light.Glow, null, b.Position, 9, 9);
+                dc.DrawEllipse(light.Fill, null, b.Position, 3.5, 4.5);
+            }
         }
+        if (dim) dc.Pop();
         if (clip != null) dc.Pop();
     }
     private void Rebuild(double w, double h)
@@ -165,7 +214,8 @@ internal sealed class GarlandVisual(bool frame) : FrameworkElement
             Point center = a + d * middle;
             ctx.QuadraticBezierTo(center + normal * 3, a + d * (length * (i + 1) / count), true, false);
             // The curve passes through half the control point displacement at t = 0.5.
-            bulbs.Add(new Bulb(center + normal * 1.5, i, side, (offset + middle) / total));
+            var position = center + normal * 1.5;
+            bulbs.Add(new Bulb(position, i, side, (offset + middle) / total, new ImageBrush()));
         }
     }
 }

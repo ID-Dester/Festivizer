@@ -1,4 +1,12 @@
-# Festivizer 0.5.0-rc2 · Windows 11 x64
+# Festivizer 0.9.0-rc1 · Windows 11 x64
+
+**[Скачать Festivizer 0.9.0 RC1 для Windows 11 x64](https://github.com/ID-Dester/Festivizer/releases/download/v0.9.0-rc1/Festivizer-0.9.0-rc1-win-x64.zip)**
+
+Версия принята пользователем. Автономная сборка включает .NET 10.0.11. Распакуйте весь архив в новую папку. Перед запуском закройте прежнюю версию через трей и скопируйте настройки по [инструкции](docs/TestingOnOtherPCs_0.9.md). Запускайте `GarlandForWindows.exe`. Схема 4 и функции 0.5 сохранены.
+
+[Автопроверки](docs/ReleaseValidation_0.9.md) · [Производительность](docs/Performance_0.9.md) · [Покрытие](docs/TestCoverage_0.9.md) · [Передача](docs/Handoff_0.9.md)
+
+## Принятая версия 0.5.0-rc2
 
 **[Скачать Festivizer 0.5.0 RC2 для Windows 11 x64](https://github.com/ID-Dester/Festivizer/releases/download/v0.5.0-rc2/Festivizer-0.5.0-rc2-win-x64.zip)**
 

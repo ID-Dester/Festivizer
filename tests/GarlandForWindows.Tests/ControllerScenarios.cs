@@ -45,6 +45,28 @@ internal static class ControllerScenarios
         MonitorSurface[] wide = [new("main", desktop, 144, true, desktop)];
         var layoutA = FrameLayoutPolicy.Calculate(a, wide, null, new HashSet<string>());
         var layoutB = FrameLayoutPolicy.Calculate(b, wide, null, new HashSet<string>());
+        var switches = new FakeFrameEnvironment();
+        using (var repeated = new FrameOverlayController(switches, () => throw new Exception("Stale DPI"))) {
+            for (int i = 0; i <= 100; i++) {
+                var next = i % 2 == 0 ? a : b;
+                var oldFrame = switches.Last;
+                oldFrame?.RaiseDpi();
+                switches.Current = next.Handle;
+                switches.CurrentPid = next.ProcessId;
+                repeated.Update(next, i % 2 == 0 ? layoutA : layoutB, true);
+                switches.Drain();
+                if (oldFrame?.HasLiveHandle == true || !repeated.IsVisible || switches.Last?.Owner != next.Handle)
+                    throw new Exception("A/B transition " + i);
+            }
+            var prior = switches.Last!;
+            switches.CurrentPid = 77;
+            repeated.Update(a with { ProcessId = 77 }, layoutA, true);
+            Check(!prior.HasLiveHandle && repeated.IsVisible && switches.Created == 102, "100 A/B transitions and PID reuse");
+            switches.Current = 0;
+            repeated.Update(a with { ProcessId = 77 }, layoutA, true);
+            repeated.Dispose();
+            Check(!switches.Last!.HasLiveHandle && !repeated.IsVisible, "owner gone and repeated disposal");
+        }
         var source = new FakeMenuNative();
         {
             var motionEnv = new FakeFrameEnvironment { Current = a.Handle, CurrentPid = a.ProcessId };

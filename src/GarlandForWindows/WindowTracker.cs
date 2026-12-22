@@ -33,7 +33,7 @@ internal static class WindowTracker
         string? processName = null; bool processIdentityUnknown = false;
         if (hasBounds && hasMonitor && hasNormalStyle && !zoomed && normalStyle == 0x96CA0000L && GeometryPolicy.CoversMonitor(bounds, info.Monitor)) {
             try { using var process = System.Diagnostics.Process.GetProcessById((int)pid); processName = process.ProcessName; }
-            catch (Exception e) when (e is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception) { processIdentityUnknown = true; Diagnostics.Error("fullscreen-process", $"Fullscreen process identity unavailable pid={pid}: {e.Message}"); }
+            catch (Exception e) when (e is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception) { processIdentityUnknown = true; Diagnostics.Error("fullscreen-process", $"Fullscreen process identity unavailable pid={pid}: {Diagnostics.Describe(e)}"); }
         }
         bool cs2Fullscreen = GeometryPolicy.IsObservedCs2Fullscreen(bounds, info.Monitor, normalStyle, zoomed, processName);
         bool fullscreen = !hasBounds || !hasMonitor || !hasNormalStyle || processIdentityUnknown || GeometryPolicy.IsFullscreen(bounds, info.Monitor, normalStyle) || cs2Fullscreen;

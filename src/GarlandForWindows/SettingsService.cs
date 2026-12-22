@@ -58,9 +58,9 @@ internal sealed class SettingsService(string path)
             if (!ExecutableRules.TryNormalize(s.ExcludedExecutables ?? [], out var excluded)) throw new JsonException("Invalid executable exclusion.");
             return s with { SchemaVersion = 4, TaskbarScope = version < 2 ? "primary" : s.TaskbarScope is "all" or "primary" ? s.TaskbarScope : "all", ExcludedExecutables = version < 2 ? [] : excluded, Theme = Settings.Themes.Contains(s.Theme) ? s.Theme : "classicChristmas", BrightnessPercent = Math.Clamp(s.BrightnessPercent, 10, 100), SpeedPercent = Math.Clamp(s.SpeedPercent, 25, 200) };
         } catch (Exception ex) when (ex is JsonException or InvalidOperationException or FormatException or OverflowException) {
-            try { File.Copy(path, Path.Combine(Path.GetDirectoryName(path)!, "settings.invalid.json"), true); } catch (Exception copyError) when (copyError is IOException or UnauthorizedAccessException) { Diagnostics.Write($"Could not back up settings: {copyError.Message}"); }
-            Diagnostics.Write($"Invalid settings: {ex.Message}"); return new();
-        } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Diagnostics.Write($"Could not read settings: {ex.Message}"); return new(); }
+            try { File.Copy(path, Path.Combine(Path.GetDirectoryName(path)!, "settings.invalid.json"), true); } catch (Exception copyError) when (copyError is IOException or UnauthorizedAccessException) { Diagnostics.Write($"Could not back up settings: {Diagnostics.Describe(copyError)}"); }
+            Diagnostics.Write($"Invalid settings: {Diagnostics.Describe(ex)}"); return new();
+        } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Diagnostics.Write($"Could not read settings: {Diagnostics.Describe(ex)}"); return new(); }
     }
     internal void Save(Settings value, bool allowReset = false)
     {

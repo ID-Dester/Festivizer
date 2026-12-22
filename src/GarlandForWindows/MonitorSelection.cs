@@ -5,16 +5,23 @@ internal readonly record struct MonitorSurface(string Key, Native.Rect Bounds, u
 
 internal static class MonitorSelection
 {
-    internal static MonitorSurface? ForWindow(Native.Rect window, IEnumerable<MonitorSurface> surfaces, string? previousKey)
+    internal static MonitorSurface? ForWindow(Native.Rect window, IReadOnlyList<MonitorSurface> surfaces, string? previousKey)
     {
-        return surfaces.Select(surface => (Surface: surface, Area: Intersection(window, surface.Bounds)))
-            .Where(item => item.Area > 0)
-            .OrderByDescending(item => item.Area)
-            .ThenByDescending(item => item.Surface.Key == previousKey)
-            .ThenByDescending(item => item.Surface.Primary)
-            .ThenBy(item => item.Surface.Key, StringComparer.Ordinal)
-            .Select(item => (MonitorSurface?)item.Surface)
-            .FirstOrDefault();
+        MonitorSurface? best = null;
+        long largest = 0;
+        for (int i = 0; i < surfaces.Count; i++) {
+            var candidate = surfaces[i];
+            long area = Intersection(window, candidate.Bounds);
+            if (area == 0 || area < largest) continue;
+            if (area == largest && best is { } current) {
+                if (current.Key == previousKey) continue;
+                if (candidate.Key != previousKey && (candidate.Primary != current.Primary
+                    ? current.Primary : string.CompareOrdinal(candidate.Key, current.Key) >= 0)) continue;
+            }
+            best = candidate;
+            largest = area;
+        }
+        return best;
     }
 
     private static long Intersection(Native.Rect a, Native.Rect b)

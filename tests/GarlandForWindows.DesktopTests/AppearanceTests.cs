@@ -67,6 +67,68 @@ internal static class AppearanceTests
         }
     }
 
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern uint GetGuiResources(IntPtr process, uint flags);
+
+    internal static async Task Lifecycle()
+    {
+        string path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"festivizer-{Guid.NewGuid():N}.json");
+        var store = new SettingsService(path);
+        using var process = System.Diagnostics.Process.GetCurrentProcess();
+        var references = new List<WeakReference>();
+        async Task Cycle() {
+            var original = store.Load();
+            int writes = 0;
+            var window = new SettingsWindow(original, false, (s, reset, change) => {
+                if (change.HasValue) throw new Exception("Unexpected Run request");
+                store.Save(s, reset);
+                writes++;
+                return null;
+            }, () => (true, false, null)) { ShowActivated = false, ShowInTaskbar = false };
+            references.Add(new WeakReference(window));
+            window.Show();
+            await Task.Delay(16);
+            var hwnd = new System.Windows.Interop.WindowInteropHelper(window).Handle;
+            try {
+                window.SyncTray(original with { TaskbarEnabled = !original.TaskbarEnabled });
+                var root = (DockPanel)window.Content;
+                root.Children.OfType<StackPanel>().Single().Children.OfType<Button>()
+                    .Single(b => b.Content.Equals("Применить")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                if (writes != 1 || store.Load().TaskbarEnabled == original.TaskbarEnabled)
+                    throw new Exception("Tray state lost or duplicate save");
+            } finally { window.Close(); }
+            if (Native.IsWindow(hwnd)) throw new Exception("Settings HWND survived close");
+        }
+        try {
+            int previousHandles = 0;
+            for (int batch = 0; batch <= 3; batch++) {
+                for (int i = 0; i < (batch == 0 ? 2 : 30); i++) {
+                    if (batch == 1) {
+                        var w = new GarlandOverlay(false);
+                        w.Place(new Native.Rect { Left = 80, Right = 500, Top = 80, Bottom = 120 }, Native.HWND_TOP);
+                        await Task.Delay(16); w.Close();
+                    } else await Cycle();
+                    await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                }
+                await Task.Delay(150);
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                GC.Collect();
+                await Task.Delay(350);
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                process.Refresh();
+                int alive = references.Count(r => r.IsAlive);
+                Console.WriteLine($"LIFECYCLE {batch} alive={alive} gdi={GetGuiResources(process.Handle,0)} user={GetGuiResources(process.Handle,1)} handles={process.HandleCount} private={process.PrivateMemorySize64} ws={process.WorkingSet64}");
+                if (batch == 3 && process.HandleCount > previousHandles + 30)
+                    throw new Exception("Sustained handle growth during 30 settings cycles");
+                previousHandles = process.HandleCount;
+                if (alive > 1 || Application.Current.Windows.OfType<SettingsWindow>().Any())
+                    throw new Exception("Retained settings windows");
+            }
+        } finally { System.IO.File.Delete(path); }
+    }
+
     internal static async Task Preview()
     {
         int ticks = 0;

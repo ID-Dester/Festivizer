@@ -54,18 +54,28 @@ internal static class RenderScenarios
         visual.Configure(new Settings { Theme = "warmWhite" });
         var warm = Draw(restored);
         if (warm.SequenceEqual(first)) throw new Exception("Theme cache stale");
-        visual.Phase = 1;
-        visual.InvalidateVisual();
-        if (Draw(restored).SequenceEqual(warm)) throw new Exception("Twinkle did not advance");
+        visual.Animate(1);
+        if (Draw(restored).SequenceEqual(warm)) throw new Exception("Retained Twinkle did not advance");
+        visual.Configure(new Settings { AnimationMode = "wave", BulbDensityPercent = 150 });
+        var wave = Draw(restored);
+        visual.Animate(2.5);
+        if (Draw(restored).SequenceEqual(wave)) throw new Exception("Retained Wave did not advance");
+        visual.Animate(1);
+        if (!Draw(restored).SequenceEqual(wave)) throw new Exception("Wave phase drift");
         visual.Configure(new Settings { Theme = "warmWhite", AnimationMode = "colorCycle" });
         visual.Phase = 0;
         var start = Draw(restored);
-        visual.Phase = 4;
-        visual.InvalidateVisual();
+        visual.Animate(4);
         if (Draw(restored).SequenceEqual(start)) throw new Exception("Cycle did not change shared brushes");
         visual.Phase = 12;
         visual.InvalidateVisual();
         if (!Draw(restored).SequenceEqual(start)) throw new Exception("Cycle seam");
+        visual.Configure(new Settings { Theme = "warmWhite", AnimationMode = "colorCycle", BrightnessPercent = 50 });
+        var dim = Draw(restored);
+        visual.Animate(4);
+        if (dim.SequenceEqual(start) || dim.SequenceEqual(Draw(restored)) ||
+            dim.Where((_, i) => i % 4 == 2).Sum(p => (int)p) >= start.Where((_, i) => i % 4 == 2).Sum(p => (int)p))
+            throw new Exception("Cycle brightness or retained phase");
         VisualTreeHelper.SetRootDpi(visual, new DpiScale(2, 2));
         var scaled = Draw(fitted with { Dpi = 192 });
         if (Painted(scaled, 200, 0, width, height) || !Painted(scaled, 0, 0, 100, 8))

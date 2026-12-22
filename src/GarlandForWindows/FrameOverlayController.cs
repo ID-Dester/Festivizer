@@ -57,17 +57,17 @@ internal sealed class FrameOverlayController : IDisposable
         if (overlay == null) { RetryCleanup(); return; }
         var old = overlay; overlay = null; target = IntPtr.Zero; targetPid = 0; generation++;
         environment.Write($"Frame clear generation={generation} reason={reason}");
-        try { old.Hide(); } catch (Exception e) { environment.Error("frame-hide", $"Frame hide: {e.Message}"); }
-        try { old.Close(); } catch (Exception e) { environment.Error("frame-close", $"Frame close: {e.Message}"); }
+        try { old.Hide(); } catch (Exception e) { environment.Error("frame-hide", $"Frame hide: {Diagnostics.Describe(e)}"); }
+        try { old.Close(); } catch (Exception e) { environment.Error("frame-close", $"Frame close: {Diagnostics.Describe(e)}"); }
         if (old.HasLiveHandle) pendingCleanup = old;
     }
     private bool RetryCleanup()
     {
         var pending = pendingCleanup;
         if (pending == null) return true;
-        try { pending.Hide(); } catch (Exception e) { environment.Error("frame-hide", $"Frame hide: {e.Message}"); }
+        try { pending.Hide(); } catch (Exception e) { environment.Error("frame-hide", $"Frame hide: {Diagnostics.Describe(e)}"); }
         try { pending.Close(); }
-        catch (Exception e) { environment.Error("frame-cleanup", $"Frame cleanup: {e.Message}"); }
+        catch (Exception e) { environment.Error("frame-cleanup", $"Frame cleanup: {Diagnostics.Describe(e)}"); }
         if (!pending.HasLiveHandle) { pendingCleanup = null; return true; }
         return false;
     }
@@ -96,7 +96,7 @@ internal sealed class FrameOverlayController : IDisposable
                     try { environment.Post(() => { if (!disposed && generation == token && ReferenceEquals(overlay, created)) requestRefresh(); }); }
                     catch (InvalidOperationException) { /* Dispatcher is shutting down. */ }
                 };
-            } catch (Exception e) { environment.Error("frame-create", $"Frame creation failed: {e.Message}"); Fail("creation failure"); return; }
+            } catch (Exception e) { environment.Error("frame-create", $"Frame creation failed: {Diagnostics.Describe(e)}"); Fail("creation failure"); return; }
             verifyOrder = true;
             environment.Write($"Frame create generation={generation} target=0x{target.ToInt64():X} pid={targetPid}");
         }
@@ -126,7 +126,7 @@ internal sealed class FrameOverlayController : IDisposable
                     if (!verifyOrder) RequestRecheck();
                 }
             }
-        } catch (Exception e) { environment.Error("frame-update", $"Frame update generation={generation}: {e.Message}"); Fail("update failure"); }
+        } catch (Exception e) { environment.Error("frame-update", $"Frame update generation={generation}: {Diagnostics.Describe(e)}"); Fail("update failure"); }
     }
     private void Fail(string reason) { retry.Failed(target, targetPid); Clear(reason); }
     public void Dispose() { if (disposed) return; disposed = true; Clear("shutdown"); RetryCleanup(); }

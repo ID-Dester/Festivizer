@@ -17,6 +17,24 @@ internal static class LayoutScenarios
         MonitorSurface[] screens = [left, main];
         var target = new WindowSnapshot(1, R(300, 180, 1200, 820), false, true, 12);
         var none = new HashSet<string>();
+        var nextPrimary = left with { Primary = true };
+        Check(MonitorSelection.ForWindow(left.Work, [nextPrimary], main.Key) == nextPrimary &&
+            MonitorSelection.ForWindow(main.Work, [nextPrimary], main.Key) == null, "removed display and changed primary");
+        for (int i = 0; i < 100; i++) FrameLayoutPolicy.Calculate(target, screens, null, none);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 1000; i++)
+            if (FrameLayoutPolicy.Calculate(target, screens, null, none).Mode != FrameMode.Restored)
+                throw new Exception("Layout changed during allocation probe");
+        Check(GC.GetAllocatedBytesForCurrentThread() - before < 16000, "layout allocates under 16 bytes per call");
+        string sensitive = "private-user-name";
+        Check(!Diagnostics.Describe(new IOException(sensitive)).Contains(sensitive), "diagnostic exception omits private text");
+        string log = Path.Combine(AppContext.BaseDirectory, "test-diagnostics.log");
+        File.WriteAllText(log, new string('x', 256 * 1024 - 10));
+        string key = Guid.NewGuid().ToString();
+        Diagnostics.Error(key, "once");
+        Diagnostics.Error(key, "repeat");
+        Check(new FileInfo(log).Length < 256 && File.ReadAllText(log).EndsWith("once" + Environment.NewLine),
+            "diagnostic rotation and duplicate suppression");
         FrameLayout Place(Rect r, string? previous = null, HashSet<string>? busy = null) =>
             FrameLayoutPolicy.Calculate(target with { Bounds = r }, screens, previous, busy ?? none);
         foreach (var r in new[] { R(0,0,960,1032), R(960,0,1920,1032), R(0,0,960,516),

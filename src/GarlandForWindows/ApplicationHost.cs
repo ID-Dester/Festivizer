@@ -192,7 +192,7 @@ internal sealed class ApplicationHost : IDisposable
             var window = WindowTracker.Read(foreground, Environment.ProcessId, logFacts: false);
             if (window.ProcessId != motion.Pid) { Refresh(); return; }
             motion.Follow(frame, settings, window, menuState.Read(), trayMenuOpen, ref previousMonitor);
-        } catch (Exception error) { frame.Clear("motion error"); Diagnostics.Error("motion", error.Message); }
+        } catch (Exception error) { frame.Clear("motion error"); Diagnostics.Error("motion", Diagnostics.Describe(error)); }
     }
 
     private void Refresh()
@@ -207,11 +207,11 @@ internal sealed class ApplicationHost : IDisposable
         IReadOnlyList<MonitorSurface> monitors;
         HashSet<string> occupied;
         try { monitors = MonitorProvider.Read(); occupied = FullscreenTracker.Occupied(monitors); }
-        catch (Exception error) { monitors = []; occupied = []; Diagnostics.Error("desktop-snapshot", $"Desktop snapshot error: {error.Message}"); }
+        catch (Exception error) { monitors = []; occupied = []; Diagnostics.Error("desktop-snapshot", $"Desktop snapshot error: {Diagnostics.Describe(error)}"); }
         try { if (monitors.Count > 0) monitors = RefreshTaskbars(monitors, occupied); else foreach (var panel in panels.Values) panel.Overlay.Hide(); }
         catch (Exception error) {
             monitors = monitors.Select(m => m with { FrameBottom = m.Work.Top }).ToArray();
-            foreach (var panel in panels.Values) panel.Overlay.Hide(); Diagnostics.Error("taskbar", $"Taskbar overlay error: {error.Message}"); }
+            foreach (var panel in panels.Values) panel.Overlay.Hide(); Diagnostics.Error("taskbar", $"Taskbar overlay error: {Diagnostics.Describe(error)}"); }
         // FrameOverlayController alone decides health after creation, owner, styles and order checks.
         // Read geometry last: enumerating the shell and other windows can take a frame.
         WindowSnapshot window = WindowTracker.Read(foreground, Environment.ProcessId, logFacts: movingWindow == IntPtr.Zero);
@@ -223,7 +223,7 @@ internal sealed class ApplicationHost : IDisposable
             VisibilityPolicy.ApplyFrame(frame, settings, window, menu, trayMenuOpen, monitors, occupied,
                 ref previousMonitor, window.Eligible && Excluded(window.ProcessId), true);
             if (frame.IsVisible) motion = new FrameMotion(window, monitors, occupied, Environment.TickCount64);
-        } catch (Exception error) { frame.Clear("host error"); Diagnostics.Error("frame", $"Frame overlay error: {error.Message}"); }
+        } catch (Exception error) { frame.Clear("host error"); Diagnostics.Error("frame", $"Frame overlay error: {Diagnostics.Describe(error)}"); }
         Diagnostics.State("visibility", $"Visibility hwnd=0x{foreground.ToInt64():X} fullscreen={window.Fullscreen} eligible={window.Eligible} menu={menu.State} menuClosed={menuClosed} trayOpen={trayMenuOpen} panels={panels.Count} frameVisible={frame.IsVisible}");
         UpdateAnimation();
     }
@@ -255,15 +255,15 @@ internal sealed class ApplicationHost : IDisposable
             if (!panel.Observation.Equals(observation)) { panel.Overlay.Hide(); panel.Observation = observation; }
             if (!panel.Confirmation.Observe(observation, Environment.TickCount64)) { if (!panelConfirmation.IsEnabled) panelConfirmation.Start(); continue; }
             try { if (Native.IsWindow(observation.Handle)) panel.Overlay.Place(observation.Bounds, new IntPtr(-1)); else panel.Overlay.Hide(); }
-            catch (Exception e) { panel.Overlay.Hide(); Diagnostics.Error("panel-place", e.Message); }
+            catch (Exception e) { panel.Overlay.Hide(); Diagnostics.Error("panel-place", Diagnostics.Describe(e)); }
             Diagnostics.State("panel-visibility-" + pair.Key, $"PanelVisibility generation={generation} monitor={pair.Key} visible={panel.Overlay.IsVisible} handle=0x{panel.Overlay.Handle.ToInt64():X}");
-          } catch (Exception e) { if (panels.TryGetValue(pair.Key, out var failed)) try { failed.Overlay.Hide(); } catch (Exception hideError) { Diagnostics.Error("panel-hide", hideError.Message); } Diagnostics.Error("panel-local", $"Panel {pair.Key}: {e.Message}"); }
+          } catch (Exception e) { if (panels.TryGetValue(pair.Key, out var failed)) try { failed.Overlay.Hide(); } catch (Exception hideError) { Diagnostics.Error("panel-hide", Diagnostics.Describe(hideError)); } Diagnostics.Error("panel-local", $"Panel {pair.Key}: {Diagnostics.Describe(e)}"); }
         }
         return monitors.Select(m => TaskbarPolicy.Reserve(m,
             reserved.TryGetValue(m.Key, out int top) ? top : null,
             panels.TryGetValue(m.Key, out var panel) && panel.Overlay.IsVisible ? panel.Observation.Bounds.Top : null)).ToArray();
     }
-    private static bool Release(PanelState panel) => PanelRelease.TryRelease(panel.Overlay.Hide, panel.Overlay.Close, () => panel.Overlay.HasLiveHandle, e => Diagnostics.Error("panel-close", e.Message));
+    private static bool Release(PanelState panel) => PanelRelease.TryRelease(panel.Overlay.Hide, panel.Overlay.Close, () => panel.Overlay.HasLiveHandle, e => Diagnostics.Error("panel-close", Diagnostics.Describe(e)));
     private void PreviewChanged() => UpdateAnimation();
     private void UpdateAnimation(bool align = false)
     {
@@ -275,18 +275,18 @@ internal sealed class ApplicationHost : IDisposable
     {
         foreach (var panel in panels.Values) {
             try { if (panel.Overlay.IsVisible) panel.Overlay.Animate(phase); }
-            catch (Exception e) { panel.Overlay.Hide(); Diagnostics.Write($"Taskbar animation: {e.Message}"); }
+            catch (Exception e) { panel.Overlay.Hide(); Diagnostics.Write($"Taskbar animation: {Diagnostics.Describe(e)}"); }
         }
         try { if (frame.IsVisible) frame.Animate(phase); }
-        catch (Exception e) { frame.Clear("animation error"); Diagnostics.Write($"Frame animation: {e.Message}"); }
+        catch (Exception e) { frame.Clear("animation error"); Diagnostics.Write($"Frame animation: {Diagnostics.Describe(e)}"); }
     }
     public void Dispose()
     {
         if (disposed) return; disposed = true;
         motionScheduler.Dispose(); refreshScheduler.Dispose(); StopMoveReconcile(); reconcile.Stop(); animation.Stop(); panelConfirmation.Stop(); Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= DisplayChanged; Microsoft.Win32.SystemEvents.PowerModeChanged -= PowerChanged;
         hooks.Dispose();
-        foreach (var panel in panels.Values) try { panel.Overlay.Close(); } catch (Exception e) { Diagnostics.Write($"Cleanup panel: {e.Message}"); }
-        foreach (Action close in new Action[] { () => settingsWindow?.Close(), () => tray?.Dispose(), () => trayIcon?.Dispose(), () => messages?.Dispose(), frame.Dispose }) { try { close(); } catch (Exception e) { Diagnostics.Write($"Cleanup: {e.Message}"); } }
+        foreach (var panel in panels.Values) try { panel.Overlay.Close(); } catch (Exception e) { Diagnostics.Write($"Cleanup panel: {Diagnostics.Describe(e)}"); }
+        foreach (Action close in new Action[] { () => settingsWindow?.Close(), () => tray?.Dispose(), () => trayIcon?.Dispose(), () => messages?.Dispose(), frame.Dispose }) { try { close(); } catch (Exception e) { Diagnostics.Write($"Cleanup: {Diagnostics.Describe(e)}"); } }
         GC.KeepAlive(callback);
     }
 }
